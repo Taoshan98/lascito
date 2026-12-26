@@ -1,0 +1,13 @@
+.git
+.github
+.env
+*.bak
+data
+*.db
+*.db-*
+*.key
+target
+frontend/node_modules
+frontend/dist
+docs
+tests

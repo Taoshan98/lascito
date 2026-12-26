@@ -21,6 +21,7 @@ services:
       LASCITO_MASTER_KEY_FILE: "/data/master.key"
       LASCITO_PUBLIC_URL: "${LASCITO_PUBLIC_URL:-http://localhost:8080}"
       LASCITO_SECURE_COOKIES: "${LASCITO_SECURE_COOKIES:-true}"
+      LASCITO_MAX_UPLOAD_MB: "${LASCITO_MAX_UPLOAD_MB:-2048}"
       RUST_LOG: "${RUST_LOG:-lascito=info,tower_http=warn}"
     volumes:
       - ./data:/data
