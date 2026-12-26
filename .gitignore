@@ -1,0 +1,24 @@
+# Rust build artifacts
+/target
+Cargo.lock.bak
+
+# Frontend
+/frontend/node_modules
+/frontend/dist
+/frontend/.vite
+
+# Runtime data & secrets (NEVER commit!)
+/data
+*.db
+*.db-wal
+*.db-shm
+*.key
+.env
+.env.local
+*.bak
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+*.log

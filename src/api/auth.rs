@@ -1,0 +1,439 @@
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::Json;
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+
+use crate::api::{client_ip, now_utc, require_session, require_session_csrf, AppState};
+use crate::auth::{
+    consume_recovery_code, create_session, delete_session, generate_recovery_codes,
+    generate_totp_enrollment, hash_password, validate_password_policy, verify_password,
+    verify_totp_code, SESSION_COOKIE_NAME, SESSION_TTL_SECS,
+};
+use crate::crypto::{decrypt_db_field, encrypt_db_field};
+use crate::error::{AppError, AppResult};
+use crate::state_machine::{append_audit, emergency_unlock as sm_emergency_unlock, load_state};
+
+pub async fn status(State(state): State<AppState>, jar: CookieJar) -> AppResult<Json<Value>> {
+    let owner_row = sqlx::query(
+        "SELECT username, email, simulation_email, totp_enabled, locale FROM owner_account WHERE id = 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let snap = load_state(&state.pool).await?;
+
+    let Some(owner) = owner_row else {
+        return Ok(Json(json!({
+            "initialized": false,
+            "authenticated": false,
+            "switch_state": snap.state.as_str(),
+            "locale": "it"
+        })));
+    };
+
+    let sess = match jar.get(SESSION_COOKIE_NAME) {
+        Some(c) => crate::auth::validate_session(&state.pool, c.value(), now_utc()).await?,
+        None => None,
+    };
+
+    let locale: String = owner.get("locale");
+    if let Some(s) = sess {
+        let username: String = owner.get("username");
+        let email: String = owner.get("email");
+        let simulation_email: String = owner.get("simulation_email");
+        let totp_enabled: i64 = owner.get("totp_enabled");
+        let remaining_codes: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(json_array_length(recovery_codes_hash_json), 0) FROM owner_account WHERE id = 1",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+
+        Ok(Json(json!({
+            "initialized": true,
+            "authenticated": true,
+            "csrf_token": s.csrf_token,
+            "owner": {
+                "username": username,
+                "email": email,
+                "simulation_email": simulation_email,
+                "totp_enabled": totp_enabled != 0,
+                "recovery_codes_remaining": remaining_codes,
+                "locale": locale,
+            },
+            "switch_state": snap.state.as_str(),
+            "locale": locale,
+        })))
+    } else {
+        let totp_enabled: i64 = owner.get("totp_enabled");
+        Ok(Json(json!({
+            "initialized": true,
+            "authenticated": false,
+            "totp_required": totp_enabled != 0,
+            "switch_state": snap.state.as_str(),
+            "locale": locale,
+        })))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SetupReq {
+    pub username: String,
+    pub email: String,
+    pub simulation_email: Option<String>,
+    pub password: String,
+    pub locale: Option<String>,
+}
+
+pub async fn setup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<SetupReq>,
+) -> AppResult<(CookieJar, Json<Value>)> {
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM owner_account")
+        .fetch_one(&state.pool)
+        .await?;
+    if exists > 0 {
+        return Err(AppError::conflict("owner account already initialized"));
+    }
+
+    let username = req.username.trim();
+    let email = req.email.trim();
+    if username.len() < 2 || !email.contains('@') {
+        return Err(AppError::bad_request(
+            "valid username and email are required",
+        ));
+    }
+    let sim_email = req
+        .simulation_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .unwrap_or(email);
+    validate_password_policy(&req.password).map_err(|e| AppError::bad_request(e.to_string()))?;
+
+    let locale = match req.locale.as_deref() {
+        Some("en") => "en",
+        _ => "it",
+    };
+
+    let pw_hash = hash_password(&req.password)?;
+    let now = now_utc();
+
+    sqlx::query(
+        "INSERT INTO owner_account (id, username, password_hash, email, simulation_email, totp_enabled, locale, created_at, updated_at)
+         VALUES (1, ?, ?, ?, ?, 0, ?, ?, ?)",
+    )
+    .bind(username)
+    .bind(pw_hash)
+    .bind(email)
+    .bind(sim_email)
+    .bind(locale)
+    .bind(now)
+    .bind(now)
+    .execute(&state.pool)
+    .await?;
+
+    append_audit(&state.pool, "auth", "owner_setup", username, None, now).await?;
+
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
+    let ip = client_ip(&headers);
+    let sess = create_session(&state.pool, ua, Some(&ip), now).await?;
+    let cookie = build_session_cookie(&sess.raw_token, state.config.secure_cookies);
+
+    Ok((
+        jar.add(cookie),
+        Json(json!({
+            "ok": true,
+            "csrf_token": sess.csrf_token,
+            "locale": locale
+        })),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    pub username: String,
+    pub password: String,
+    pub totp_code: Option<String>,
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<LoginReq>,
+) -> AppResult<(CookieJar, Json<Value>)> {
+    let now = now_utc();
+    let ip = client_ip(&headers);
+    if !state
+        .rate_limiter
+        .allow(&format!("login:{}", ip), 10, 300, now)
+    {
+        return Err(AppError::too_many(
+            "too many login attempts; please wait a few minutes",
+        ));
+    }
+
+    let row = sqlx::query(
+        "SELECT username, password_hash, totp_enabled, totp_secret_enc, locale FROM owner_account WHERE id = 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::bad_request("system not initialized"))?;
+
+    let db_user: String = row.get("username");
+    let pw_hash: String = row.get("password_hash");
+    let totp_enabled: i64 = row.get("totp_enabled");
+    let totp_secret_enc: Option<String> = row.get("totp_secret_enc");
+    let locale: String = row.get("locale");
+
+    if req.username.trim() != db_user || !verify_password(&req.password, &pw_hash) {
+        append_audit(&state.pool, "auth", "login_failed", &ip, None, now).await?;
+        return Err(AppError::unauthorized("invalid credentials"));
+    }
+
+    if totp_enabled != 0 {
+        let code = req
+            .totp_code
+            .as_deref()
+            .ok_or_else(|| AppError::unauthorized("TOTP code required"))?;
+        let enc = totp_secret_enc
+            .ok_or_else(|| AppError::internal(anyhow::anyhow!("missing encrypted TOTP secret")))?;
+        let secret_bytes = decrypt_db_field(&state.master_key, "owner:totp", &enc)?;
+        let secret_b32 = String::from_utf8(secret_bytes)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+        if !verify_totp_code(&secret_b32, &db_user, code) {
+            append_audit(&state.pool, "auth", "totp_failed", &ip, None, now).await?;
+            return Err(AppError::unauthorized("invalid TOTP code"));
+        }
+    }
+
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
+    let sess = create_session(&state.pool, ua, Some(&ip), now).await?;
+    let cookie = build_session_cookie(&sess.raw_token, state.config.secure_cookies);
+    append_audit(&state.pool, "auth", "login_success", &db_user, None, now).await?;
+
+    Ok((
+        jar.add(cookie),
+        Json(json!({
+            "ok": true,
+            "csrf_token": sess.csrf_token,
+            "locale": locale
+        })),
+    ))
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> AppResult<(CookieJar, Json<Value>)> {
+    if let Some(c) = jar.get(SESSION_COOKIE_NAME) {
+        let _ = delete_session(&state.pool, c.value()).await;
+    }
+    let removal = Cookie::build((SESSION_COOKIE_NAME, ""))
+        .path("/")
+        .max_age(time::Duration::seconds(0))
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .build();
+    Ok((jar.add(removal), Json(json!({ "ok": true }))))
+}
+
+pub async fn totp_begin(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    let username: String = sqlx::query_scalar("SELECT username FROM owner_account WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await?;
+    let (secret_b32, otpauth_url, qr_base64) = generate_totp_enrollment(&username)?;
+    let (raw_codes, code_hashes) = generate_recovery_codes();
+    if let Ok(mut pending) = state.pending_totp.lock() {
+        *pending = Some((secret_b32.clone(), code_hashes));
+    }
+    Ok(Json(json!({
+        "secret_base32": secret_b32,
+        "otpauth_url": otpauth_url,
+        "qr_png_base64": qr_base64,
+        "recovery_codes": raw_codes,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct TotpCodeReq {
+    pub code: String,
+}
+
+pub async fn totp_confirm(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<TotpCodeReq>,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    let username: String = sqlx::query_scalar("SELECT username FROM owner_account WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await?;
+
+    let (secret_b32, hashes) = {
+        let guard = state
+            .pending_totp
+            .lock()
+            .map_err(|_| AppError::internal(anyhow::anyhow!("lock poisoned")))?;
+        guard
+            .clone()
+            .ok_or_else(|| AppError::bad_request("no pending TOTP enrollment"))?
+    };
+
+    if !verify_totp_code(&secret_b32, &username, &req.code) {
+        return Err(AppError::bad_request("invalid 6-digit verification code"));
+    }
+
+    let enc = encrypt_db_field(&state.master_key, "owner:totp", secret_b32.as_bytes())?;
+    let hashes_json =
+        serde_json::to_string(&hashes).map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+    let now = now_utc();
+
+    sqlx::query(
+        "UPDATE owner_account
+         SET totp_secret_enc = ?, totp_enabled = 1, recovery_codes_hash_json = ?, updated_at = ?
+         WHERE id = 1",
+    )
+    .bind(enc)
+    .bind(hashes_json)
+    .bind(now)
+    .execute(&state.pool)
+    .await?;
+
+    if let Ok(mut guard) = state.pending_totp.lock() {
+        *guard = None;
+    }
+    append_audit(
+        &state.pool,
+        "security",
+        "totp_enabled",
+        &username,
+        None,
+        now,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct TotpDisableReq {
+    pub password: String,
+    pub totp_code: String,
+}
+
+pub async fn totp_disable(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<TotpDisableReq>,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    let row = sqlx::query(
+        "SELECT username, password_hash, totp_secret_enc FROM owner_account WHERE id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let username: String = row.get("username");
+    let pw_hash: String = row.get("password_hash");
+    let enc: Option<String> = row.get("totp_secret_enc");
+
+    if !verify_password(&req.password, &pw_hash) {
+        return Err(AppError::unauthorized("invalid password"));
+    }
+    if let Some(e) = enc {
+        let secret_b32 = String::from_utf8(decrypt_db_field(&state.master_key, "owner:totp", &e)?)
+            .map_err(|err| AppError::internal(anyhow::Error::new(err)))?;
+        if !verify_totp_code(&secret_b32, &username, &req.totp_code) {
+            return Err(AppError::unauthorized("invalid TOTP code"));
+        }
+    }
+
+    let now = now_utc();
+    sqlx::query(
+        "UPDATE owner_account SET totp_enabled = 0, totp_secret_enc = NULL, updated_at = ? WHERE id = 1",
+    )
+    .bind(now)
+    .execute(&state.pool)
+    .await?;
+    append_audit(
+        &state.pool,
+        "security",
+        "totp_disabled",
+        &username,
+        None,
+        now,
+    )
+    .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct EmergencyUnlockReq {
+    pub recovery_code: String,
+    pub totp_code: Option<String>,
+}
+
+pub async fn emergency_unlock(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<EmergencyUnlockReq>,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session(&state, &jar).await?;
+    let _ = require_session_csrf(&state, &jar, &headers).await?;
+
+    let row = sqlx::query(
+        "SELECT username, totp_enabled, totp_secret_enc FROM owner_account WHERE id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let username: String = row.get("username");
+    let totp_enabled: i64 = row.get("totp_enabled");
+    let enc: Option<String> = row.get("totp_secret_enc");
+
+    if totp_enabled != 0 {
+        let code = req
+            .totp_code
+            .as_deref()
+            .ok_or_else(|| AppError::unauthorized("TOTP code required for emergency unlock"))?;
+        let e = enc.ok_or_else(|| AppError::internal(anyhow::anyhow!("missing TOTP secret")))?;
+        let secret_b32 = String::from_utf8(decrypt_db_field(&state.master_key, "owner:totp", &e)?)
+            .map_err(|err| AppError::internal(anyhow::Error::new(err)))?;
+        if !verify_totp_code(&secret_b32, &username, code) {
+            return Err(AppError::unauthorized("invalid TOTP code"));
+        }
+    }
+
+    if !consume_recovery_code(&state.pool, &req.recovery_code).await? {
+        return Err(AppError::unauthorized(
+            "invalid or already-used recovery code",
+        ));
+    }
+
+    let snap = sm_emergency_unlock(&state.pool, now_utc(), &username)
+        .await
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "state": snap })))
+}
+
+fn build_session_cookie(raw_token: &str, secure: bool) -> Cookie<'static> {
+    Cookie::build((SESSION_COOKIE_NAME, raw_token.to_string()))
+        .path("/")
+        .http_only(true)
+        .secure(secure)
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::seconds(SESSION_TTL_SECS))
+        .build()
+}

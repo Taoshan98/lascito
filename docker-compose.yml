@@ -1,0 +1,26 @@
+services:
+  lascito:
+    build: .
+    image: ghcr.io/taoshan98/lascito:latest
+    container_name: lascito
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "1.0"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      LASCITO_BIND: "0.0.0.0:8080"
+      LASCITO_DATA_DIR: "/data"
+      LASCITO_MASTER_KEY_FILE: "/data/master.key"
+      LASCITO_PUBLIC_URL: "${LASCITO_PUBLIC_URL:-http://localhost:8080}"
+      LASCITO_SECURE_COOKIES: "${LASCITO_SECURE_COOKIES:-true}"
+      RUST_LOG: "${RUST_LOG:-lascito=info,tower_http=warn}"
+    volumes:
+      - ./data:/data

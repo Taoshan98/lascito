@@ -1,0 +1,57 @@
+[package]
+name = "lascito"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Self-hosted, Post-Quantum ready Digital Legacy Vault & Dead Man's Switch"
+repository = "https://github.com/Taoshan98/lascito"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+axum-extra = { version = "0.12", features = ["cookie"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "signal", "sync", "time", "net"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["trace", "limit", "set-header"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "sqlite-bundled", "migrate", "derive", "macros"] }
+rust-embed = "8"
+mime_guess = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"
+bytes = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+time = "0.3"
+base64 = "0.23"
+hex = "0.4"
+
+# Post-quantum-ready 256-bit symmetric crypto, KDF, hashing & memory zeroization
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+argon2 = { version = "0.6", features = ["password-hash", "getrandom", "zeroize"] }
+hkdf = "0.13"
+sha2 = "0.11"
+hmac = "0.13"
+subtle = "2.6"
+zeroize = { version = "1", features = ["derive"] }
+rand = { version = "0.10", features = ["sys_rng"] }
+
+# Auth & 2FA
+totp-rs = { version = "6", features = ["gen_secret", "qr", "otpauth", "zeroize"] }
+
+# Notifications (rustls only — no OpenSSL)
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname", "webpki-roots"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+
+# Streaming ZIP download
+async_zip = { version = "0.0.19", features = ["tokio", "deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

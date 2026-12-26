@@ -1,0 +1,225 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --surface-light: #f6f4ef;
+  --surface-dark: #111318;
+  --card-light: #ffffff;
+  --card-dark: #191d26;
+  --card-muted-light: #eeeae1;
+  --card-muted-dark: #222734;
+  --text-light: #1e2430;
+  --text-dark: #edf0f5;
+  --text-muted-light: #5a6375;
+  --text-muted-dark: #9ea8ba;
+  --border-light: #d7d1c5;
+  --border-dark: #2f3646;
+  --accent-light: #2b4c5e;
+  --accent-dark: #7db4d0;
+  --accent-text-light: #ffffff;
+  --accent-text-dark: #0e1720;
+  --safe-light: #1f6b4a;
+  --safe-dark: #63c995;
+  --warn-light: #9a5b13;
+  --warn-dark: #f0b15a;
+  --danger-light: #9e2a2b;
+  --danger-dark: #f28482;
+
+  --surface: light-dark(var(--surface-light), var(--surface-dark));
+  --card: light-dark(var(--card-light), var(--card-dark));
+  --card-muted: light-dark(var(--card-muted-light), var(--card-muted-dark));
+  --ink: light-dark(var(--text-light), var(--text-dark));
+  --ink-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+  --border: light-dark(var(--border-light), var(--border-dark));
+  --accent: light-dark(var(--accent-light), var(--accent-dark));
+  --accent-ink: light-dark(var(--accent-text-light), var(--accent-text-dark));
+  --safe: light-dark(var(--safe-light), var(--safe-dark));
+  --warn: light-dark(var(--warn-light), var(--warn-dark));
+  --danger: light-dark(var(--danger-light), var(--danger-dark));
+
+  accent-color: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: var(--surface-dark);
+    --card: var(--card-dark);
+    --card-muted: var(--card-muted-dark);
+    --ink: var(--text-dark);
+    --ink-muted: var(--text-muted-dark);
+    --border: var(--border-dark);
+    --accent: var(--accent-dark);
+    --accent-ink: var(--accent-text-dark);
+    --safe: var(--safe-dark);
+    --warn: var(--warn-dark);
+    --danger: var(--danger-dark);
+  }
+}
+
+html,
+body {
+  background-color: var(--surface);
+  color: var(--ink);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.55;
+  margin: 0;
+  min-height: 100vh;
+}
+
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  font-size: max(1rem, 1em);
+}
+
+input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="url"],
+input[type="number"],
+textarea,
+select {
+  min-height: 48px;
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.6rem;
+  border: 1.5px solid var(--border);
+  background-color: var(--card);
+  color: var(--ink);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+input:user-invalid,
+textarea:user-invalid,
+select:user-invalid {
+  border-color: var(--danger);
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.btn {
+  min-height: 48px;
+  padding: 0.6rem 1.1rem;
+  border-radius: 0.6rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 1px solid transparent;
+  transition: opacity 0.15s ease, transform 0.08s ease;
+}
+
+.btn:active {
+  transform: translateY(1px);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn-secondary {
+  background-color: var(--card);
+  color: var(--ink);
+  border-color: var(--border);
+}
+
+.btn-danger {
+  background-color: var(--danger);
+  color: #fff;
+}
+
+.btn-safe {
+  background-color: var(--safe);
+  color: #fff;
+}
+
+.card {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: 1.25rem;
+}
+
+/* Native <dialog> scroll containment — Modern Web Guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+  background-color: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: 1.5rem;
+  max-width: min(92vw, 38rem);
+  width: 100%;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.35);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.prose-letter h1,
+.prose-letter h2,
+.prose-letter h3 {
+  font-weight: 700;
+  margin-top: 1.1em;
+  margin-bottom: 0.4em;
+}
+.prose-letter p {
+  margin: 0.65em 0;
+}
+.prose-letter ul,
+.prose-letter ol {
+  padding-inline-start: 1.4rem;
+  margin: 0.65em 0;
+}
+.prose-letter blockquote {
+  border-inline-start: 3px solid var(--border);
+  padding-inline-start: 0.9rem;
+  color: var(--ink-muted);
+  margin: 0.75em 0;
+}
+.prose-letter code {
+  background-color: var(--card-muted);
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.3rem;
+  font-size: 0.92em;
+}
+.prose-letter pre {
+  background-color: var(--card-muted);
+  padding: 0.85rem;
+  border-radius: 0.6rem;
+  overflow-x: auto;
+}
+.prose-letter a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
