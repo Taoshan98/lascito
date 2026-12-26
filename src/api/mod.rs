@@ -126,6 +126,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/totp/begin", post(auth::totp_begin))
         .route("/auth/totp/confirm", post(auth::totp_confirm))
         .route("/auth/totp/disable", post(auth::totp_disable))
+        .route("/auth/change-password", post(auth::change_password))
         .route("/auth/emergency-unlock", post(auth::emergency_unlock))
         // Switch & Audit
         .route("/switch", get(switch::get_switch))
@@ -166,6 +167,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/recipients/{id}/preview-token",
             post(recipients::create_preview_token),
+        )
+        .route(
+            "/recipients/{id}/revoke-tokens",
+            post(recipients::revoke_portal_tokens),
         )
         .route("/invite/{token}", get(recipients::inspect_invite))
         .route("/invite/{token}/accept", post(recipients::accept_invite))

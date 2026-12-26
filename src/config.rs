@@ -51,7 +51,7 @@ impl Config {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&v| v >= 1)
-            .unwrap_or(512)
+            .unwrap_or(2048)
             .saturating_mul(1024 * 1024);
 
         let blobs_dir = data_dir.join("blobs");

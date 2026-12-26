@@ -135,6 +135,7 @@ pub enum SideEffect {
         guardian_id: String,
         guardian_name: String,
         guardian_email: String,
+        guardian_telegram_chat_id: Option<String>,
         guardian_locale: String,
         guardian_token: String,
     },
@@ -691,7 +692,7 @@ async fn ping_guardians_or_deliver(
     effects: &mut Vec<SideEffect>,
 ) -> Result<()> {
     let guardians = sqlx::query(
-        "SELECT id, name, email, locale FROM guardians WHERE enabled = 1 ORDER BY created_at ASC",
+        "SELECT id, name, email, telegram_chat_id, locale FROM guardians WHERE enabled = 1 ORDER BY created_at ASC",
     )
     .fetch_all(pool)
     .await?;
@@ -717,6 +718,7 @@ async fn ping_guardians_or_deliver(
         let gid: String = g.get("id");
         let name: String = g.get("name");
         let email: String = g.get("email");
+        let telegram_chat_id: Option<String> = g.get("telegram_chat_id");
         let locale: String = g.get("locale");
         let token = mint_delivery_token(
             pool,
@@ -732,6 +734,7 @@ async fn ping_guardians_or_deliver(
             guardian_id: gid,
             guardian_name: name,
             guardian_email: email,
+            guardian_telegram_chat_id: telegram_chat_id,
             guardian_locale: locale,
             guardian_token: token,
         });

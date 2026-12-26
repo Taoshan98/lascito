@@ -4,14 +4,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use tracing::{error, info};
 
 use crate::config::Config;
 use crate::crypto::SecretKey;
+use crate::notify::templates::{
+    load_tier1_direct_email_content, render_grace_email, render_guardian_email,
+    render_recipient_email, render_reminder_email,
+};
 use crate::notify::{
     check_smtp_health, drain_outbox, enqueue_email, poll_telegram_checkins, send_telegram_message,
-    DeliveryTarget,
+    send_telegram_to_chat, DeliveryTarget,
 };
 use crate::state_machine::{tick, Clock, SideEffect, SystemClock};
 
@@ -59,17 +63,24 @@ pub fn spawn_scheduler(
     })
 }
 
-async fn handle_side_effect(
+pub async fn handle_side_effect(
     pool: &SqlitePool,
     config: &Config,
     master_key: &SecretKey,
     fx: SideEffect,
     now: i64,
 ) -> anyhow::Result<()> {
-    let owner_email: Option<String> =
-        sqlx::query_scalar("SELECT email FROM owner_account WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
+    let owner_row = sqlx::query("SELECT username, email, locale FROM owner_account WHERE id = 1")
+        .fetch_optional(pool)
+        .await?;
+    let (owner_name, owner_email, owner_locale) = match owner_row {
+        Some(r) => (
+            r.get::<String, _>("username"),
+            Some(r.get::<String, _>("email")),
+            r.get::<String, _>("locale"),
+        ),
+        None => ("Owner".to_string(), None, "it".to_string()),
+    };
 
     match fx {
         SideEffect::SendReminder {
@@ -78,84 +89,86 @@ async fn handle_side_effect(
             quick_checkin_token,
         } => {
             let link = format!("{}/checkin/{}", config.public_url, quick_checkin_token);
-            let msg = format!(
-                "Lascito check-in reminder ({}/{}).\n\nConfirm you are safe:\n{}\n",
-                reminder_number, total_reminders, link
+            let email_tpl = render_reminder_email(
+                &owner_locale,
+                &owner_name,
+                reminder_number,
+                total_reminders,
+                &link,
             );
             if let Some(email) = owner_email {
                 enqueue_email(
                     pool,
                     &format!("reminder-{}-{}", now, reminder_number),
                     DeliveryTarget::Live(email),
-                    &format!(
-                        "Lascito — Check-in reminder ({}/{})",
-                        reminder_number, total_reminders
-                    ),
-                    &msg,
-                    None,
+                    &email_tpl.subject,
+                    &email_tpl.text,
+                    Some(&email_tpl.html),
                     now,
                 )
                 .await?;
             }
-            let _ = send_telegram_message(pool, master_key, &msg, true).await;
+            let _ = send_telegram_message(pool, master_key, &email_tpl.text, true).await;
         }
         SideEffect::EnterGrace {
             quick_checkin_token,
         } => {
             let link = format!("{}/checkin/{}", config.public_url, quick_checkin_token);
-            let msg = format!(
-                "URGENT — Lascito entered the final grace period before contacting your guardian / delivering envelopes.\n\nConfirm you are safe:\n{}\n",
-                link
-            );
+            let email_tpl = render_grace_email(&owner_locale, &owner_name, &link);
             if let Some(email) = owner_email {
                 enqueue_email(
                     pool,
                     &format!("grace-{}", now),
                     DeliveryTarget::Live(email),
-                    "URGENT: Lascito — Final grace period",
-                    &msg,
-                    None,
+                    &email_tpl.subject,
+                    &email_tpl.text,
+                    Some(&email_tpl.html),
                     now,
                 )
                 .await?;
             }
-            let _ = send_telegram_message(pool, master_key, &msg, true).await;
+            let _ = send_telegram_message(pool, master_key, &email_tpl.text, true).await;
         }
         SideEffect::PingGuardian {
             guardian_id,
             guardian_name,
             guardian_email,
+            guardian_telegram_chat_id,
             guardian_locale,
             guardian_token,
         } => {
             let link = format!("{}/g/{}", config.public_url, guardian_token);
-            let (subject, body) = if guardian_locale == "en" {
-                (
-                    "Lascito — Trusted contact check".to_string(),
-                    format!(
-                        "Hello {},\n\nYou were designated as a trusted contact. The owner has not checked in recently.\nIf everything is fine, you can pause delivery here:\n{}\n",
-                        guardian_name, link
-                    ),
-                )
-            } else {
-                (
-                    "Lascito — Verifica contatto fidato".to_string(),
-                    format!(
-                        "Ciao {},\n\nsei stato indicato come contatto fidato. Non riceviamo un check-in recente dal proprietario.\nSe va tutto bene, puoi mettere in pausa la consegna da qui:\n{}\n",
-                        guardian_name, link
-                    ),
-                )
-            };
+            let email_tpl =
+                render_guardian_email(&guardian_locale, &guardian_name, &owner_name, &link);
             enqueue_email(
                 pool,
                 &format!("guardian-{}-{}", guardian_id, now),
                 DeliveryTarget::Live(guardian_email),
-                &subject,
-                &body,
-                None,
+                &email_tpl.subject,
+                &email_tpl.text,
+                Some(&email_tpl.html),
                 now,
             )
             .await?;
+
+            if let Some(chat_id) = guardian_telegram_chat_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let tg_msg = if guardian_locale == "en" {
+                    format!(
+                        "Lascito — Hello {}, {} has not checked in recently. If they are safe, you can pause delivery here:\n{}",
+                        guardian_name, owner_name, link
+                    )
+                } else {
+                    format!(
+                        "Lascito — Ciao {}, {} non ha confermato di recente. Se sta bene, puoi mettere in pausa la consegna qui:\n{}",
+                        guardian_name, owner_name, link
+                    )
+                };
+                let _ = send_telegram_to_chat(pool, master_key, chat_id, &tg_msg, false).await;
+            }
         }
         SideEffect::DeliverRecipient {
             recipient_id,
@@ -163,7 +176,7 @@ async fn handle_side_effect(
             recipient_email,
             recipient_locale,
             security_tier,
-            delivery_mode: _,
+            delivery_mode,
             portal_token,
             split_part_a_enc,
         } => {
@@ -180,42 +193,42 @@ async fn handle_side_effect(
                     }
                 }
             }
-            let (subject, body) = if recipient_locale == "en" {
-                (
-                    "A personal message left for you".to_string(),
-                    format!(
-                        "Hello {},\n\nA personal envelope has been left for you. You can open it privately here:\n{}\n",
-                        recipient_name, link
-                    ),
-                )
-            } else {
-                (
-                    "Un messaggio personale lasciato per te".to_string(),
-                    format!(
-                        "Ciao {},\n\nè stata lasciata una busta personale per te. Puoi aprirla in modo privato da questo link:\n{}\n",
-                        recipient_name, link
-                    ),
-                )
-            };
+
+            // Hard guarantee: returns empty content for Tier 2 and Tier 3!
+            let direct = load_tier1_direct_email_content(
+                pool,
+                master_key,
+                &recipient_id,
+                &security_tier,
+                &delivery_mode,
+            )
+            .await?;
+            let email_tpl = render_recipient_email(
+                &recipient_locale,
+                &recipient_name,
+                &owner_name,
+                &link,
+                &direct,
+                security_tier == "split_channel",
+            );
             enqueue_email(
                 pool,
                 &format!("deliver-{}", recipient_id),
                 DeliveryTarget::Live(recipient_email),
-                &subject,
-                &body,
-                None,
+                &email_tpl.subject,
+                &email_tpl.text,
+                Some(&email_tpl.html),
                 now,
             )
             .await?;
         }
         SideEffect::LockedComplete => {
-            let _ = send_telegram_message(
-                pool,
-                master_key,
-                "Lascito: all active envelopes have been queued for delivery. Switch is now DELIVERED_LOCKED (read-only).",
-                false,
-            )
-            .await;
+            let text = if owner_locale == "en" {
+                "Lascito: all active envelopes have been queued for delivery. The vault is now read-only."
+            } else {
+                "Lascito: tutte le buste attive sono state accodate per la consegna. L’archivio è ora in sola lettura."
+            };
+            let _ = send_telegram_message(pool, master_key, text, false).await;
         }
     }
     Ok(())

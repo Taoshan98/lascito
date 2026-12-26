@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::Row;
 
+use tokio_util::io::ReaderStream;
+use tracing::warn;
+
 use crate::api::{client_ip, now_utc, AppState};
 use crate::auth::verify_password;
 use crate::crypto::envelope::{unwrap_dek_tier1, unwrap_dek_tier2, KeyEnvelope, SecurityTier};
@@ -450,7 +453,7 @@ pub async fn stream_media(
     let encrypted_size = item_row.get::<i64, _>("encrypted_size") as u64;
     let is_cli = item_row.get::<i64, _>("is_client_encrypted") != 0;
 
-    // Tier 3 (Zero-Knowledge) or client-encrypted blobs: pass raw LSCT bytes through for browser decryption
+    // Tier 3 (Zero-Knowledge) or client-encrypted blobs: stream raw LSCT bytes through for browser decryption
     if tier.is_client_e2ee() || is_cli {
         let range = headers
             .get(header::RANGE)
@@ -462,12 +465,24 @@ pub async fn stream_media(
             None => (StatusCode::OK, 0, encrypted_size.saturating_sub(1)),
         };
         let len = if encrypted_size == 0 {
-            0
+            0u64
         } else {
-            (end - start + 1) as usize
+            end - start + 1
         };
-        let bytes = state.store.read_raw_range(&storage_key, start, len).await?;
-        let mut resp = (status, Body::from(bytes)).into_response();
+
+        let store = state.store.clone();
+        let (mut writer, reader) = tokio::io::duplex(256 * 1024);
+        tokio::spawn(async move {
+            if let Err(e) = store
+                .stream_raw_range_to(&storage_key, start, len, &mut writer)
+                .await
+            {
+                warn!(error = ?e, "raw media streaming aborted");
+            }
+        });
+
+        let body = Body::from_stream(ReaderStream::with_capacity(reader, 64 * 1024));
+        let mut resp = (status, body).into_response();
         let h = resp.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -535,13 +550,35 @@ pub async fn stream_media(
         }
     };
 
-    let chunk = state
-        .store
-        .read_decrypted_range(&storage_key, &dek, &tok.recipient_id, &item_id, start, end)
-        .await
-        .map_err(|_| AppError::internal(anyhow::anyhow!("failed authenticating media chunk")))?;
+    let header_check = state.store.read_header(&storage_key).await?;
+    if header_check.plaintext_size != plaintext_size {
+        return Err(AppError::internal(anyhow::anyhow!(
+            "media header size mismatch"
+        )));
+    }
 
-    let mut resp = (status, Body::from(chunk)).into_response();
+    let store = state.store.clone();
+    let rec_id = tok.recipient_id.clone();
+    let (mut writer, reader) = tokio::io::duplex(256 * 1024);
+    tokio::spawn(async move {
+        if let Err(e) = store
+            .stream_decrypted_range_to(
+                &storage_key,
+                &dek,
+                &rec_id,
+                &item_id,
+                start,
+                end,
+                &mut writer,
+            )
+            .await
+        {
+            warn!(error = ?e, "decrypted media streaming aborted");
+        }
+    });
+
+    let body = Body::from_stream(ReaderStream::with_capacity(reader, 64 * 1024));
+    let mut resp = (status, body).into_response();
     let h = resp.headers_mut();
     if let Ok(hv) = HeaderValue::from_str(&content_type) {
         h.insert(header::CONTENT_TYPE, hv);
@@ -617,9 +654,12 @@ pub async fn download_zip(
     .fetch_all(&state.pool)
     .await?;
 
-    let mut zip_buf = Vec::new();
-    {
-        let mut writer = ZipFileWriter::with_tokio(&mut zip_buf);
+    let store = state.store.clone();
+    let recipient_id = tok.recipient_id.clone();
+    let (writer_end, reader_end) = tokio::io::duplex(256 * 1024);
+
+    tokio::spawn(async move {
+        let mut writer = ZipFileWriter::with_tokio(writer_end);
         for (idx, row) in rows.into_iter().enumerate() {
             let iid: String = row.get("id");
             let itype: String = row.get("item_type");
@@ -627,16 +667,15 @@ pub async fn download_zip(
             let p_enc: String = row.get("payload_enc");
             let sk_opt: Option<String> = row.get("storage_key");
 
-            let title =
-                decrypt_item_field(&dek, &tok.recipient_id, &format!("{}:title", iid), &t_enc)
-                    .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .unwrap_or_else(|| format!("item-{}", idx + 1));
+            let title = decrypt_item_field(&dek, &recipient_id, &format!("{}:title", iid), &t_enc)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_else(|| format!("item-{}", idx + 1));
             let safe_title = sanitize_filename(&title);
 
             match itype.as_str() {
                 "letter" => {
-                    let payload_s = decrypt_item_field(&dek, &tok.recipient_id, &iid, &p_enc)
+                    let payload_s = decrypt_item_field(&dek, &recipient_id, &iid, &p_enc)
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())
                         .unwrap_or_default();
@@ -648,13 +687,13 @@ pub async fn download_zip(
                         format!("{:02}-{}.md", idx + 1, safe_title).into(),
                         Compression::Deflate,
                     );
-                    writer
-                        .write_entry_whole(entry, body.as_bytes())
-                        .await
-                        .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+                    if let Err(e) = writer.write_entry_whole(entry, body.as_bytes()).await {
+                        warn!(error = ?e, "zip letter write failed");
+                        return;
+                    }
                 }
                 "external_ref" => {
-                    let payload_s = decrypt_item_field(&dek, &tok.recipient_id, &iid, &p_enc)
+                    let payload_s = decrypt_item_field(&dek, &recipient_id, &iid, &p_enc)
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())
                         .unwrap_or_default();
@@ -662,18 +701,14 @@ pub async fn download_zip(
                         format!("{:02}-{}-reference.json", idx + 1, safe_title).into(),
                         Compression::Deflate,
                     );
-                    writer
-                        .write_entry_whole(entry, payload_s.as_bytes())
-                        .await
-                        .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+                    if let Err(e) = writer.write_entry_whole(entry, payload_s.as_bytes()).await {
+                        warn!(error = ?e, "zip external_ref write failed");
+                        return;
+                    }
                 }
                 "managed_media" => {
                     if let Some(sk) = sk_opt {
-                        let bytes = state
-                            .store
-                            .read_decrypted_all(&sk, &dek, &tok.recipient_id, &iid)
-                            .await?;
-                        let payload_s = decrypt_item_field(&dek, &tok.recipient_id, &iid, &p_enc)
+                        let payload_s = decrypt_item_field(&dek, &recipient_id, &iid, &p_enc)
                             .ok()
                             .and_then(|b| String::from_utf8(b).ok())
                             .unwrap_or_default();
@@ -687,23 +722,37 @@ pub async fn download_zip(
                             format!("media/{:02}-{}", idx + 1, sanitize_filename(&fname)).into(),
                             Compression::Stored,
                         );
-                        writer
-                            .write_entry_whole(entry, &bytes)
+                        let mut ew = match writer.write_entry_stream(entry).await {
+                            Ok(w) => w,
+                            Err(e) => {
+                                warn!(error = ?e, "zip entry stream open failed");
+                                return;
+                            }
+                        };
+                        if let Err(e) = store
+                            .stream_decrypted_to(&sk, &dek, &recipient_id, &iid, &mut ew)
                             .await
-                            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+                        {
+                            warn!(error = ?e, "zip media stream decrypt failed");
+                            return;
+                        }
+                        if let Err(e) = ew.close().await {
+                            warn!(error = ?e, "zip entry stream close failed");
+                            return;
+                        }
                     }
                 }
                 _ => {}
             }
         }
-        writer
-            .close()
-            .await
-            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
-    }
+        if let Err(e) = writer.close().await {
+            warn!(error = ?e, "zip finalize failed");
+        }
+    });
 
     let safe_rec = sanitize_filename(&rec_name);
-    let mut resp = (StatusCode::OK, zip_buf).into_response();
+    let body = Body::from_stream(ReaderStream::with_capacity(reader_end, 64 * 1024));
+    let mut resp = (StatusCode::OK, body).into_response();
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_TYPE,

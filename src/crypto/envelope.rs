@@ -87,6 +87,8 @@ pub enum KeyEnvelope {
         kem: String,
         public_key: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         kem_ciphertext: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         salt: Option<String>,

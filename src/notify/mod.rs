@@ -1,5 +1,7 @@
 //! Notifications: type-enforced simulation isolation, persistent SMTP outbox,
-//! periodic SMTP health monitor, and Telegram Bot alerts + 1-tap check-in.
+//! periodic SMTP health monitor, bilingual HTML/text templates, and Telegram Bot alerts + 1-tap check-in.
+
+pub mod templates;
 
 use std::time::Instant;
 
@@ -467,9 +469,10 @@ pub async fn check_smtp_health(
     Ok((ok, Some(latency_ms), err_opt))
 }
 
-pub async fn send_telegram_message(
+pub async fn send_telegram_to_chat(
     pool: &SqlitePool,
     master_key: &SecretKey,
+    chat_id: &str,
     text: &str,
     with_checkin_button: bool,
 ) -> Result<bool> {
@@ -477,16 +480,17 @@ pub async fn send_telegram_message(
     if !tg.enabled {
         return Ok(false);
     }
-    let (Some(token), chat_id) = (tg.bot_token, tg.owner_chat_id) else {
+    let Some(token) = tg.bot_token else {
         return Ok(false);
     };
-    if chat_id.is_empty() {
+    let target_chat = chat_id.trim();
+    if target_chat.is_empty() {
         return Ok(false);
     }
 
     let url = format!("https://api.telegram.org/bot{}/sendMessage", token);
     let mut payload = serde_json::json!({
-        "chat_id": chat_id,
+        "chat_id": target_chat,
         "text": text,
     });
     if with_checkin_button {
@@ -500,6 +504,23 @@ pub async fn send_telegram_message(
         .build()?;
     let resp = client.post(url).json(&payload).send().await?;
     Ok(resp.status().is_success())
+}
+
+pub async fn send_telegram_message(
+    pool: &SqlitePool,
+    master_key: &SecretKey,
+    text: &str,
+    with_checkin_button: bool,
+) -> Result<bool> {
+    let tg = load_telegram_config(pool, master_key).await?;
+    send_telegram_to_chat(
+        pool,
+        master_key,
+        &tg.owner_chat_id,
+        text,
+        with_checkin_button,
+    )
+    .await
 }
 
 /// Polls Telegram `getUpdates` for owner check-ins (`/checkin` or inline button callback).

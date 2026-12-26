@@ -181,6 +181,7 @@ pub async fn create(
                 v: 1,
                 kem: "ml_kem768_x25519".to_string(),
                 public_key: String::new(),
+                mode: Some("per_item".to_string()),
                 kem_ciphertext: None,
                 salt: None,
                 nonce: None,
@@ -241,12 +242,13 @@ pub async fn create(
 pub async fn get_one(
     State(state): State<AppState>,
     jar: CookieJar,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let _sess = require_session(&state, &jar).await?;
     let row = sqlx::query(
         "SELECT id, name, email, locale, security_tier, delivery_mode, delivery_delay_days,
-                key_envelope_json, intro_message_enc, status, deliver_after_at, delivered_at, created_at, updated_at
+                key_envelope_json, split_part_a_enc, intro_message_enc, status, deliver_after_at, delivered_at, created_at, updated_at
          FROM recipients WHERE id = ?",
     )
     .bind(&id)
@@ -260,20 +262,62 @@ pub async fn get_one(
     let env: KeyEnvelope =
         serde_json::from_str(&env_s).map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
 
-    let tier1_dek = if tier == SecurityTier::SilentLink {
+    let mut tier2_unlocked = false;
+    let editor_dek = if tier == SecurityTier::SilentLink {
         Some(unwrap_dek_tier1(&state.master_key, &id, &env)?)
+    } else if tier == SecurityTier::SplitChannel {
+        if let Some(pb_hdr) = headers
+            .get("x-part-b")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let part_a_enc: String = row
+                .get::<Option<String>, _>("split_part_a_enc")
+                .ok_or_else(|| AppError::bad_request("missing split_part_a"))?;
+            let part_a_b64 = String::from_utf8(decrypt_db_field(
+                &state.master_key,
+                &format!("recipient:split_a:{}", id),
+                &part_a_enc,
+            )?)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+            let dek = crate::crypto::envelope::unwrap_dek_tier2(
+                &crate::crypto::b64url_decode(&part_a_b64)?,
+                &crate::crypto::b64url_decode(pb_hdr)?,
+                &id,
+                &env,
+            )
+            .map_err(|_| AppError::bad_request("invalid split_part_b"))?;
+            tier2_unlocked = true;
+            Some(dek)
+        } else {
+            None
+        }
     } else {
         None
     };
 
     let intro_enc: Option<String> = row.get("intro_message_enc");
-    let intro_message = match (intro_enc, &tier1_dek) {
+    let intro_message = match (intro_enc, &editor_dek) {
         (Some(enc), Some(dek)) => decrypt_item_field(dek, &id, "intro", &enc)
             .ok()
             .and_then(|b| String::from_utf8(b).ok()),
         (Some(enc), None) => Some(enc),
         _ => None,
     };
+
+    let now = now_utc();
+    let active_portal_tokens: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM delivery_tokens
+         WHERE recipient_id = ?
+           AND purpose IN ('portal_live', 'portal_preview', 'portal_simulation')
+           AND revoked_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)",
+    )
+    .bind(&id)
+    .bind(now)
+    .fetch_one(&state.pool)
+    .await?;
 
     let item_rows = sqlx::query(
         "SELECT e.id, e.item_type, e.sort_order, e.title_enc, e.payload_enc, e.blob_id,
@@ -295,17 +339,21 @@ pub async fn get_one(
         let payload_enc: String = ir.get("payload_enc");
         let is_cli: i64 = ir.get("is_client_encrypted");
 
-        let (title, payload): (Value, Value) = if let Some(ref dek) = tier1_dek {
-            let t = decrypt_item_field(dek, &id, &format!("{}:title", iid), &title_enc)
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-                .unwrap_or_default();
-            let p_str = decrypt_item_field(dek, &id, &iid, &payload_enc)
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-                .unwrap_or_else(|| "{}".to_string());
-            let p = serde_json::from_str(&p_str).unwrap_or_else(|_| json!({ "raw": p_str }));
-            (json!(t), p)
+        let (title, payload): (Value, Value) = if let Some(ref dek) = editor_dek {
+            if is_cli == 0 {
+                let t = decrypt_item_field(dek, &id, &format!("{}:title", iid), &title_enc)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default();
+                let p_str = decrypt_item_field(dek, &id, &iid, &payload_enc)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_else(|| "{}".to_string());
+                let p = serde_json::from_str(&p_str).unwrap_or_else(|_| json!({ "raw": p_str }));
+                (json!(t), p)
+            } else {
+                (json!(title_enc), json!(payload_enc))
+            }
         } else {
             (json!(title_enc), json!(payload_enc))
         };
@@ -340,6 +388,9 @@ pub async fn get_one(
             "deliver_after_at": row.get::<Option<i64>, _>("deliver_after_at"),
             "delivered_at": row.get::<Option<i64>, _>("delivered_at"),
             "key_envelope": env.redacted_for_portal(),
+            "has_pin": env.has_soft_pin(),
+            "tier2_unlocked": tier2_unlocked,
+            "active_portal_tokens": active_portal_tokens,
             "intro_message": intro_message,
             "created_at": row.get::<i64, _>("created_at"),
             "updated_at": row.get::<i64, _>("updated_at"),
@@ -356,6 +407,11 @@ pub struct UpdateRecipientReq {
     pub delivery_mode: Option<String>,
     pub delivery_delay_days: Option<i64>,
     pub status: Option<String>,
+    pub intro_message: Option<String>,
+    /// Optional soft PIN update for Tier 1 (`Some("")` removes the PIN).
+    pub soft_pin: Option<String>,
+    /// Transiently required only if updating `intro_message` on a Tier 2 recipient.
+    pub split_part_b: Option<String>,
     pub key_envelope: Option<Value>,
 }
 
@@ -370,7 +426,8 @@ pub async fn update(
     require_not_locked(&state).await?;
 
     let row = sqlx::query(
-        "SELECT name, email, locale, security_tier, delivery_mode, delivery_delay_days, status, key_envelope_json
+        "SELECT name, email, locale, security_tier, delivery_mode, delivery_delay_days, status,
+                key_envelope_json, split_part_a_enc, intro_message_enc
          FROM recipients WHERE id = ?",
     )
     .bind(&id)
@@ -382,8 +439,9 @@ pub async fn update(
     let email = req.email.unwrap_or_else(|| row.get("email"));
     let locale = req.locale.unwrap_or_else(|| row.get("locale"));
     let tier_s: String = row.get("security_tier");
+    let tier = SecurityTier::parse(&tier_s)?;
     let delivery_mode = match req.delivery_mode.as_deref() {
-        Some("email_direct") if tier_s == "silent_link" => "email_direct".to_string(),
+        Some("email_direct") if tier == SecurityTier::SilentLink => "email_direct".to_string(),
         Some(_) => "portal".to_string(),
         None => row.get("delivery_mode"),
     };
@@ -396,17 +454,23 @@ pub async fn update(
         status = row.get("status");
     }
 
-    // Allows owner to finalize a Tier 3b X-Wing envelope after the recipient accepts the invite.
     let mut env_json: String = row.get("key_envelope_json");
     if let Some(new_env_val) = req.key_envelope {
         let parsed: KeyEnvelope = serde_json::from_value(new_env_val)
             .map_err(|e| AppError::bad_request(format!("invalid key_envelope: {}", e)))?;
         if matches!(
-            parsed,
+            &parsed,
             KeyEnvelope::E2eeInviteXwing {
                 wrapped_dek: Some(_),
                 ..
             }
+        ) || matches!(
+            &parsed,
+            KeyEnvelope::E2eeInviteXwing {
+                mode: Some(m),
+                public_key,
+                ..
+            } if m == "per_item" && !public_key.is_empty()
         ) {
             status = "active".to_string();
         }
@@ -414,11 +478,75 @@ pub async fn update(
             .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
     }
 
+    // Update optional soft PIN on Tier 1 (`silent_link`).
+    if let Some(pin_raw) = req.soft_pin.as_deref() {
+        if tier != SecurityTier::SilentLink {
+            return Err(AppError::bad_request(
+                "soft_pin applies only to silent_link recipients",
+            ));
+        }
+        let mut parsed: KeyEnvelope = serde_json::from_str(&env_json)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+        if let KeyEnvelope::SilentLink { pin_hash, .. } = &mut parsed {
+            let trimmed = pin_raw.trim();
+            *pin_hash = if trimmed.is_empty() {
+                None
+            } else {
+                Some(hash_password(trimmed)?)
+            };
+        }
+        env_json = serde_json::to_string(&parsed)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+    }
+
+    // Update optional intro_message (encrypted per-tier).
+    let mut intro_enc: Option<String> = row.get("intro_message_enc");
+    if let Some(intro_raw) = req.intro_message {
+        let trimmed = intro_raw.trim();
+        if trimmed.is_empty() {
+            intro_enc = None;
+        } else if tier.is_client_e2ee() {
+            intro_enc = Some(intro_raw); // Already client-encrypted JSON
+        } else if tier == SecurityTier::SilentLink {
+            let parsed: KeyEnvelope = serde_json::from_str(&env_json)
+                .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+            let dek = unwrap_dek_tier1(&state.master_key, &id, &parsed)?;
+            intro_enc = Some(encrypt_item_field(&dek, &id, "intro", trimmed.as_bytes())?);
+        } else {
+            let part_a_enc: String = row
+                .get::<Option<String>, _>("split_part_a_enc")
+                .ok_or_else(|| AppError::bad_request("missing split_part_a"))?;
+            let part_a_b64 = String::from_utf8(decrypt_db_field(
+                &state.master_key,
+                &format!("recipient:split_a:{}", id),
+                &part_a_enc,
+            )?)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+            let pb = req
+                .split_part_b
+                .as_deref()
+                .or_else(|| headers.get("x-part-b").and_then(|v| v.to_str().ok()))
+                .ok_or_else(|| {
+                    AppError::bad_request("split_part_b required to update Tier 2 intro message")
+                })?;
+            let parsed: KeyEnvelope = serde_json::from_str(&env_json)
+                .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+            let dek = crate::crypto::envelope::unwrap_dek_tier2(
+                &crate::crypto::b64url_decode(&part_a_b64)?,
+                &crate::crypto::b64url_decode(pb.trim())?,
+                &id,
+                &parsed,
+            )
+            .map_err(|_| AppError::bad_request("invalid split_part_b"))?;
+            intro_enc = Some(encrypt_item_field(&dek, &id, "intro", trimmed.as_bytes())?);
+        }
+    }
+
     let now = now_utc();
     sqlx::query(
         "UPDATE recipients
          SET name = ?, email = ?, locale = ?, delivery_mode = ?, delivery_delay_days = ?,
-             status = ?, key_envelope_json = ?, updated_at = ?
+             status = ?, key_envelope_json = ?, intro_message_enc = ?, updated_at = ?
          WHERE id = ?",
     )
     .bind(name.trim())
@@ -428,6 +556,7 @@ pub async fn update(
     .bind(delay)
     .bind(status)
     .bind(env_json)
+    .bind(intro_enc)
     .bind(now)
     .bind(&id)
     .execute(&state.pool)
@@ -810,9 +939,10 @@ pub async fn reorder_items(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Multipart upload for `managed_media`.
-/// Fields: `file` (bytes), optional `item_id`, `title`, `content_type`, `original_name`,
-/// `client_encrypted` (`"true"`/`"false"`), `split_part_b`.
+/// Constant-RAM streaming multipart upload for `managed_media`.
+/// Fields (place metadata fields before `file`): `item_id`, `title`, `content_type`,
+/// `original_name`, `client_encrypted` (`"true"`/`"false"`), `split_part_b` (or `X-Part-B` header),
+/// optional `payload` (for per-item Tier 3b X-Wing key wrapper), and `file`.
 pub async fn upload_media(
     State(state): State<AppState>,
     jar: CookieJar,
@@ -834,13 +964,24 @@ pub async fn upload_media(
     let env: KeyEnvelope = serde_json::from_str(&r_row.get::<String, _>("key_envelope_json"))
         .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
 
-    let mut file_bytes: Option<Vec<u8>> = None;
+    let mut stored_blob: Option<crate::storage::StoredBlob> = None;
+    let mut streamed_is_cli = false;
+    let mut streamed_item_id: Option<String> = None;
+    let mut streamed_dek: Option<SecretKey> = None;
+
     let mut filename = "attachment.bin".to_string();
+    let mut filename_explicit = false;
     let mut content_type = "application/octet-stream".to_string();
+    let mut content_type_explicit = false;
     let mut title: Option<String> = None;
+    let mut payload_override: Option<String> = None;
     let mut item_id: Option<String> = None;
     let mut client_encrypted = false;
-    let mut split_part_b: Option<String> = None;
+    let mut split_part_b: Option<String> = headers
+        .get("x-part-b")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     while let Some(field) = multipart
         .next_field()
@@ -849,22 +990,82 @@ pub async fn upload_media(
     {
         match field.name() {
             Some("file") => {
-                if let Some(name) = field.file_name() {
-                    filename = name.to_string();
+                if stored_blob.is_some() {
+                    return Err(AppError::bad_request("multiple file fields not allowed"));
                 }
-                if let Some(ct) = field.content_type() {
-                    content_type = ct.to_string();
+                if !filename_explicit {
+                    if let Some(name) = field.file_name() {
+                        filename = name.to_string();
+                    }
                 }
-                let data = field
-                    .bytes()
-                    .await
-                    .map_err(|e| AppError::bad_request(format!("upload read error: {}", e)))?;
-                file_bytes = Some(data.to_vec());
+                if !content_type_explicit {
+                    if let Some(ct) = field.content_type() {
+                        content_type = ct.to_string();
+                    }
+                }
+                let resolved_id = item_id
+                    .clone()
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                let is_cli = tier.is_client_e2ee() || client_encrypted;
+
+                let stored = if is_cli {
+                    state.store.put_raw_lsct_stream(field).await.map_err(|e| {
+                        AppError::bad_request(format!("invalid client-encrypted LSCT blob: {}", e))
+                    })?
+                } else {
+                    let dek = if tier == SecurityTier::SilentLink {
+                        unwrap_dek_tier1(&state.master_key, &recipient_id, &env)?
+                    } else {
+                        let part_a_enc: String = r_row
+                            .get::<Option<String>, _>("split_part_a_enc")
+                            .ok_or_else(|| AppError::bad_request("missing split_part_a"))?;
+                        let part_a_b64 = String::from_utf8(decrypt_db_field(
+                            &state.master_key,
+                            &format!("recipient:split_a:{}", recipient_id),
+                            &part_a_enc,
+                        )?)
+                        .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+                        let pb = split_part_b.as_deref().ok_or_else(|| {
+                            AppError::bad_request("split_part_b required for Tier 2 upload")
+                        })?;
+                        crate::crypto::envelope::unwrap_dek_tier2(
+                            &crate::crypto::b64url_decode(&part_a_b64)?,
+                            &crate::crypto::b64url_decode(pb)?,
+                            &recipient_id,
+                            &env,
+                        )
+                        .map_err(|_| AppError::bad_request("invalid split_part_b"))?
+                    };
+                    let blob = state
+                        .store
+                        .put_encrypted_stream(&dek, &recipient_id, &resolved_id, field)
+                        .await
+                        .map_err(|e| {
+                            AppError::bad_request(format!("upload stream error: {}", e))
+                        })?;
+                    streamed_dek = Some(dek);
+                    blob
+                };
+
+                streamed_is_cli = is_cli;
+                streamed_item_id = Some(resolved_id);
+                stored_blob = Some(stored);
             }
             Some("title") => {
                 title = Some(field.text().await.unwrap_or_default());
             }
+            Some("payload") => {
+                let s = field.text().await.unwrap_or_default();
+                if !s.is_empty() {
+                    payload_override = Some(s);
+                }
+            }
             Some("item_id") => {
+                if stored_blob.is_some() {
+                    return Err(AppError::bad_request(
+                        "item_id field must precede file field",
+                    ));
+                }
                 let s = field.text().await.unwrap_or_default();
                 if !s.is_empty()
                     && s.len() <= 64
@@ -878,15 +1079,22 @@ pub async fn upload_media(
                 let s = field.text().await.unwrap_or_default();
                 if !s.is_empty() {
                     content_type = s;
+                    content_type_explicit = true;
                 }
             }
             Some("original_name") => {
                 let s = field.text().await.unwrap_or_default();
                 if !s.is_empty() {
                     filename = s;
+                    filename_explicit = true;
                 }
             }
             Some("client_encrypted") => {
+                if stored_blob.is_some() {
+                    return Err(AppError::bad_request(
+                        "client_encrypted field must precede file field",
+                    ));
+                }
                 let s = field.text().await.unwrap_or_default();
                 client_encrypted = s == "true" || s == "1";
             }
@@ -900,53 +1108,20 @@ pub async fn upload_media(
         }
     }
 
-    let raw_data = file_bytes.ok_or_else(|| AppError::bad_request("missing file field"))?;
-    let item_id = item_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let stored = stored_blob.ok_or_else(|| AppError::bad_request("missing file field"))?;
+    let item_id = streamed_item_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let title_str = title.unwrap_or_else(|| filename.clone());
     let blob_id = Uuid::new_v4().to_string();
     let now = now_utc();
 
-    let (stored, title_enc, payload_enc, orig_name_enc, is_cli) = if tier.is_client_e2ee()
-        || client_encrypted
-    {
-        let stored = state
-            .store
-            .put_raw_lsct_bytes(&raw_data)
-            .await
-            .map_err(|e| {
-                AppError::bad_request(format!("invalid client-encrypted LSCT blob: {}", e))
-            })?;
-        let meta = json!({ "filename": filename, "content_type": content_type }).to_string();
-        (stored, title_str, meta, None, 1)
+    let (title_enc, payload_enc, orig_name_enc, is_cli) = if streamed_is_cli {
+        let meta = payload_override.unwrap_or_else(|| {
+            json!({ "filename": filename, "content_type": content_type }).to_string()
+        });
+        (title_str, meta, None, 1)
     } else {
-        let dek = if tier == SecurityTier::SilentLink {
-            unwrap_dek_tier1(&state.master_key, &recipient_id, &env)?
-        } else {
-            let part_a_enc: String = r_row
-                .get::<Option<String>, _>("split_part_a_enc")
-                .ok_or_else(|| AppError::bad_request("missing split_part_a"))?;
-            let part_a_b64 = String::from_utf8(decrypt_db_field(
-                &state.master_key,
-                &format!("recipient:split_a:{}", recipient_id),
-                &part_a_enc,
-            )?)
-            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
-            let pb = split_part_b
-                .as_deref()
-                .ok_or_else(|| AppError::bad_request("split_part_b required for Tier 2 upload"))?;
-            crate::crypto::envelope::unwrap_dek_tier2(
-                &crate::crypto::b64url_decode(&part_a_b64)?,
-                &crate::crypto::b64url_decode(pb)?,
-                &recipient_id,
-                &env,
-            )
-            .map_err(|_| AppError::bad_request("invalid split_part_b"))?
-        };
-
-        let stored = state
-            .store
-            .put_encrypted_bytes(&dek, &recipient_id, &item_id, &raw_data)
-            .await?;
+        let dek = streamed_dek
+            .ok_or_else(|| AppError::internal(anyhow::anyhow!("missing DEK after upload")))?;
         let t_enc = encrypt_item_field(
             &dek,
             &recipient_id,
@@ -961,49 +1136,58 @@ pub async fn upload_media(
             &format!("{}:name", item_id),
             filename.as_bytes(),
         )?;
-        (stored, t_enc, p_enc, Some(n_enc), 0)
+        (t_enc, p_enc, Some(n_enc), 0)
     };
 
-    sqlx::query(
-        "INSERT INTO blobs
-         (id, storage_backend, storage_key, original_name_enc, content_type, plaintext_size, encrypted_size, sha256_cipher, is_client_encrypted, created_at)
-         VALUES (?, 'local_fs', ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&blob_id)
-    .bind(&stored.storage_key)
-    .bind(orig_name_enc)
-    .bind(&content_type)
-    .bind(stored.plaintext_size as i64)
-    .bind(stored.encrypted_size as i64)
-    .bind(&stored.sha256_cipher)
-    .bind(is_cli)
-    .bind(now)
-    .execute(&state.pool)
-    .await?;
+    let db_res: Result<(), sqlx::Error> = async {
+        sqlx::query(
+            "INSERT INTO blobs
+             (id, storage_backend, storage_key, original_name_enc, content_type, plaintext_size, encrypted_size, sha256_cipher, is_client_encrypted, created_at)
+             VALUES (?, 'local_fs', ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&blob_id)
+        .bind(&stored.storage_key)
+        .bind(orig_name_enc)
+        .bind(&content_type)
+        .bind(stored.plaintext_size as i64)
+        .bind(stored.encrypted_size as i64)
+        .bind(&stored.sha256_cipher)
+        .bind(is_cli)
+        .bind(now)
+        .execute(&state.pool)
+        .await?;
 
-    let sort_order: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM envelope_items WHERE recipient_id = ?",
-    )
-    .bind(&recipient_id)
-    .fetch_one(&state.pool)
-    .await?;
+        let sort_order: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM envelope_items WHERE recipient_id = ?",
+        )
+        .bind(&recipient_id)
+        .fetch_one(&state.pool)
+        .await?;
 
-    sqlx::query(
-        "INSERT INTO envelope_items
-         (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
-         VALUES (?, ?, 'managed_media', ?, ?, ?, ?, 0, ?, ?, ?)",
-    )
-    .bind(&item_id)
-    .bind(&recipient_id)
-    .bind(sort_order)
-    .bind(title_enc)
-    .bind(payload_enc)
-    .bind(&blob_id)
-    .bind(is_cli)
-    .bind(now)
-    .bind(now)
-    .execute(&state.pool)
-    .await?;
+        sqlx::query(
+            "INSERT INTO envelope_items
+             (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
+             VALUES (?, ?, 'managed_media', ?, ?, ?, ?, 0, ?, ?, ?)",
+        )
+        .bind(&item_id)
+        .bind(&recipient_id)
+        .bind(sort_order)
+        .bind(title_enc)
+        .bind(payload_enc)
+        .bind(&blob_id)
+        .bind(is_cli)
+        .bind(now)
+        .bind(now)
+        .execute(&state.pool)
+        .await?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(e) = db_res {
+        let _ = state.store.delete(&stored.storage_key).await;
+        return Err(AppError::from(e));
+    }
 
     Ok(Json(json!({
         "ok": true,
@@ -1140,6 +1324,7 @@ pub async fn accept_invite(
         v: 1,
         kem: "ml_kem768_x25519".to_string(),
         public_key: req.public_key.trim().to_string(),
+        mode: Some("per_item".to_string()),
         kem_ciphertext: None,
         salt: None,
         nonce: None,
@@ -1149,12 +1334,14 @@ pub async fn accept_invite(
     let env_json =
         serde_json::to_string(&env).map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
 
-    sqlx::query("UPDATE recipients SET key_envelope_json = ?, updated_at = ? WHERE id = ?")
-        .bind(env_json)
-        .bind(now)
-        .bind(&rid)
-        .execute(&state.pool)
-        .await?;
+    sqlx::query(
+        "UPDATE recipients SET key_envelope_json = ?, status = 'active', updated_at = ? WHERE id = ?",
+    )
+    .bind(env_json)
+    .bind(now)
+    .bind(&rid)
+    .execute(&state.pool)
+    .await?;
 
     sqlx::query("UPDATE delivery_tokens SET used_at = ? WHERE id = ?")
         .bind(now)
@@ -1211,4 +1398,49 @@ pub async fn create_preview_token(
         "token": raw,
         "portal_url": format!("{}/p/{}", state.config.public_url, raw),
     })))
+}
+
+/// Revokes all active portal tokens (`portal_live`, `portal_preview`, `portal_simulation`) for a recipient.
+pub async fn revoke_portal_tokens(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(recipient_id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    require_not_locked(&state).await?;
+
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recipients WHERE id = ?")
+        .bind(&recipient_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if exists == 0 {
+        return Err(AppError::not_found("recipient not found"));
+    }
+
+    let now = now_utc();
+    let res = sqlx::query(
+        "UPDATE delivery_tokens
+         SET revoked_at = ?
+         WHERE recipient_id = ?
+           AND purpose IN ('portal_live', 'portal_preview', 'portal_simulation')
+           AND revoked_at IS NULL",
+    )
+    .bind(now)
+    .bind(&recipient_id)
+    .execute(&state.pool)
+    .await?;
+
+    let revoked = res.rows_affected();
+    append_audit(
+        &state.pool,
+        "recipient",
+        "portal_tokens_revoked",
+        "owner",
+        Some(json!({ "recipient_id": recipient_id, "revoked_count": revoked })),
+        now,
+    )
+    .await?;
+
+    Ok(Json(json!({ "ok": true, "revoked_count": revoked })))
 }

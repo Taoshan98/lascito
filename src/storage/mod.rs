@@ -2,10 +2,13 @@ use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
+use bytes::Bytes;
 use chacha20poly1305::aead::KeyInit;
 use chacha20poly1305::XChaCha20Poly1305;
+use futures_util::io::AsyncWriteExt as FuturesAsyncWriteExt;
+use futures_util::{Stream, StreamExt};
 use sha2::{Digest, Sha256};
-use tokio::fs::{self, File};
+use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -115,6 +118,152 @@ impl LocalEncryptedFsStore {
         })
     }
 
+    /// Streams plaintext chunks from `stream`, encrypting each 64 KiB `LSCT` v1 chunk on the fly
+    /// with constant RAM usage, patching `plaintext_size` at offset 0 before `fsync` + atomic `rename`.
+    pub async fn put_encrypted_stream<S, E>(
+        &self,
+        recipient_dek: &SecretKey,
+        recipient_id: &str,
+        item_id: &str,
+        mut stream: S,
+    ) -> Result<StoredBlob>
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>> + Unpin,
+        E: Into<anyhow::Error>,
+    {
+        let nonce_prefix = random_bytes::<16>();
+        self.put_encrypted_stream_with_nonce(
+            recipient_dek,
+            recipient_id,
+            item_id,
+            nonce_prefix,
+            &mut stream,
+        )
+        .await
+    }
+
+    async fn put_encrypted_stream_with_nonce<S, E>(
+        &self,
+        recipient_dek: &SecretKey,
+        recipient_id: &str,
+        item_id: &str,
+        nonce_prefix: [u8; 16],
+        stream: &mut S,
+    ) -> Result<StoredBlob>
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>> + Unpin,
+        E: Into<anyhow::Error>,
+    {
+        let storage_key = Uuid::new_v4().to_string();
+        let target = self.resolve_key(&storage_key)?;
+        let tmp = self.temp_path(&storage_key);
+
+        let res: Result<StoredBlob> = async {
+            let chunk_sz = DEFAULT_CHUNK_SIZE as usize;
+            let item_key = derive_item_key(recipient_dek, &nonce_prefix, recipient_id, item_id)?;
+            let cipher = XChaCha20Poly1305::new(item_key.as_bytes().into());
+
+            let mut file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .await?;
+
+            // Write 33-byte placeholder header; patched once EOF reveals total plaintext size.
+            let placeholder = H {
+                version: VERSION,
+                nonce_prefix,
+                chunk_size: DEFAULT_CHUNK_SIZE,
+                plaintext_size: 0,
+            };
+            file.write_all(&placeholder.encode()).await?;
+
+            let mut pending: Vec<u8> = Vec::with_capacity(chunk_sz * 2);
+            let mut chunk_index: u64 = 0;
+            let mut total_plaintext: u64 = 0;
+            let mut enc_size: u64 = HEADER_LEN as u64;
+
+            while let Some(item) = stream.next().await {
+                let bytes = item.map_err(Into::into)?;
+                pending.extend_from_slice(&bytes);
+
+                // Strict `>` guarantees that an exact multiple of `chunk_sz` keeps the final
+                // full block in `pending` until EOF so it gets authenticated with `is_final = true`.
+                while pending.len() > chunk_sz {
+                    let ct = encrypt_chunk(
+                        &cipher,
+                        &nonce_prefix,
+                        recipient_id,
+                        item_id,
+                        chunk_index,
+                        false,
+                        &pending[..chunk_sz],
+                    )?;
+                    file.write_all(&ct).await?;
+                    enc_size += ct.len() as u64;
+                    total_plaintext += chunk_sz as u64;
+                    chunk_index += 1;
+                    pending.drain(..chunk_sz);
+                }
+            }
+
+            // Final chunk (handles empty 0-byte files and exact multiples).
+            let final_ct = encrypt_chunk(
+                &cipher,
+                &nonce_prefix,
+                recipient_id,
+                item_id,
+                chunk_index,
+                true,
+                &pending,
+            )?;
+            file.write_all(&final_ct).await?;
+            enc_size += final_ct.len() as u64;
+            total_plaintext += pending.len() as u64;
+
+            // Patch final LSCT header with exact plaintext_size.
+            let final_header = H {
+                version: VERSION,
+                nonce_prefix,
+                chunk_size: DEFAULT_CHUNK_SIZE,
+                plaintext_size: total_plaintext,
+            };
+            file.seek(SeekFrom::Start(0)).await?;
+            file.write_all(&final_header.encode()).await?;
+            file.flush().await?;
+
+            // Incrementally compute SHA-256 over the full finalized ciphertext file.
+            file.seek(SeekFrom::Start(0)).await?;
+            let mut hasher = Sha256::new();
+            let mut read_buf = vec![0u8; chunk_sz];
+            loop {
+                let n = file.read(&mut read_buf).await?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&read_buf[..n]);
+            }
+
+            file.sync_all().await?;
+            drop(file);
+            fs::rename(&tmp, &target).await?;
+
+            Ok(StoredBlob {
+                storage_key,
+                plaintext_size: total_plaintext,
+                encrypted_size: enc_size,
+                sha256_cipher: hex::encode(hasher.finalize()),
+            })
+        }
+        .await;
+
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp).await;
+        }
+        res
+    }
+
     /// Stores already client-encrypted `LSCT` v1 bytes (Tier 3 Zero-Knowledge uploads),
     /// validating magic, version, and exact expected encrypted length without needing any key.
     pub async fn put_raw_lsct_bytes(&self, ciphertext: &[u8]) -> Result<StoredBlob> {
@@ -146,6 +295,89 @@ impl LocalEncryptedFsStore {
         })
     }
 
+    /// Streams already client-encrypted `LSCT` v1 bytes directly to disk in constant RAM,
+    /// validating the 33-byte header and exact expected ciphertext length before atomic `rename`.
+    pub async fn put_raw_lsct_stream<S, E>(&self, mut stream: S) -> Result<StoredBlob>
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>> + Unpin,
+        E: Into<anyhow::Error>,
+    {
+        let mut initial = Vec::with_capacity(HEADER_LEN);
+        while initial.len() < HEADER_LEN {
+            match stream.next().await {
+                Some(item) => {
+                    let bytes = item.map_err(Into::into)?;
+                    initial.extend_from_slice(&bytes);
+                }
+                None => bail!(
+                    "client-encrypted LSCT stream too short ({} bytes)",
+                    initial.len()
+                ),
+            }
+        }
+        let header = parse_header(&initial[..HEADER_LEN])?;
+        let expected = header.expected_encrypted_size();
+        if initial.len() as u64 > expected {
+            bail!(
+                "invalid client-encrypted LSCT size: expected {}, got at least {}",
+                expected,
+                initial.len()
+            );
+        }
+
+        let storage_key = Uuid::new_v4().to_string();
+        let target = self.resolve_key(&storage_key)?;
+        let tmp = self.temp_path(&storage_key);
+
+        let res: Result<StoredBlob> = async {
+            let mut file = File::create(&tmp).await?;
+            let mut hasher = Sha256::new();
+            file.write_all(&initial).await?;
+            hasher.update(&initial);
+            let mut written = initial.len() as u64;
+
+            while let Some(item) = stream.next().await {
+                let bytes = item.map_err(Into::into)?;
+                written = written
+                    .checked_add(bytes.len() as u64)
+                    .ok_or_else(|| anyhow::anyhow!("LSCT stream overflow"))?;
+                if written > expected {
+                    bail!(
+                        "invalid client-encrypted LSCT size: expected {}, exceeded limit",
+                        expected
+                    );
+                }
+                file.write_all(&bytes).await?;
+                hasher.update(&bytes);
+            }
+
+            if written != expected {
+                bail!(
+                    "invalid client-encrypted LSCT size: expected {}, got {}",
+                    expected,
+                    written
+                );
+            }
+
+            file.sync_all().await?;
+            drop(file);
+            fs::rename(&tmp, &target).await?;
+
+            Ok(StoredBlob {
+                storage_key,
+                plaintext_size: header.plaintext_size,
+                encrypted_size: written,
+                sha256_cipher: hex::encode(hasher.finalize()),
+            })
+        }
+        .await;
+
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp).await;
+        }
+        res
+    }
+
     pub async fn read_header(&self, storage_key: &str) -> Result<BlobHeader> {
         let path = self.resolve_key(storage_key)?;
         let mut file = File::open(&path).await?;
@@ -169,6 +401,31 @@ impl LocalEncryptedFsStore {
         Ok(buf)
     }
 
+    /// Streams raw ciphertext bytes `[offset, offset + len)` into a `tokio::io::AsyncWrite` sink.
+    pub async fn stream_raw_range_to<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        storage_key: &str,
+        offset: u64,
+        mut len: u64,
+        writer: &mut W,
+    ) -> Result<()> {
+        let path = self.resolve_key(storage_key)?;
+        let mut file = File::open(&path).await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+        let mut buf = vec![0u8; DEFAULT_CHUNK_SIZE as usize];
+        while len > 0 {
+            let to_read = len.min(buf.len() as u64) as usize;
+            let n = file.read(&mut buf[..to_read]).await?;
+            if n == 0 {
+                bail!("unexpected EOF while streaming raw blob range");
+            }
+            writer.write_all(&buf[..n]).await?;
+            len -= n as u64;
+        }
+        writer.flush().await?;
+        Ok(())
+    }
+
     /// Reads and decrypts ONLY the 64 KiB chunks covering plaintext `[start, end]` (inclusive).
     pub async fn read_decrypted_range(
         &self,
@@ -179,6 +436,33 @@ impl LocalEncryptedFsStore {
         start: u64,
         end: u64,
     ) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity((end.saturating_sub(start) + 1) as usize);
+        self.stream_decrypted_range_to(
+            storage_key,
+            recipient_dek,
+            recipient_id,
+            item_id,
+            start,
+            end,
+            &mut out,
+        )
+        .await?;
+        Ok(out)
+    }
+
+    /// Streams and decrypts ONLY the 64 KiB chunks covering plaintext `[start, end]` (inclusive)
+    /// into a `tokio::io::AsyncWrite` sink using constant RAM.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_decrypted_range_to<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        storage_key: &str,
+        recipient_dek: &SecretKey,
+        recipient_id: &str,
+        item_id: &str,
+        start: u64,
+        end: u64,
+        writer: &mut W,
+    ) -> Result<()> {
         let path = self.resolve_key(storage_key)?;
         let mut file = File::open(&path).await?;
         let mut hdr = [0u8; HEADER_LEN];
@@ -186,7 +470,22 @@ impl LocalEncryptedFsStore {
         let header = parse_header(&hdr)?;
 
         if header.plaintext_size == 0 {
-            return Ok(Vec::new());
+            let mut ct = [0u8; TAG_LEN];
+            file.read_exact(&mut ct).await?;
+            let item_key =
+                derive_item_key(recipient_dek, &header.nonce_prefix, recipient_id, item_id)?;
+            let cipher = XChaCha20Poly1305::new(item_key.as_bytes().into());
+            let _ = decrypt_chunk(
+                &cipher,
+                &header.nonce_prefix,
+                recipient_id,
+                item_id,
+                0,
+                true,
+                &ct,
+            )?;
+            writer.flush().await?;
+            return Ok(());
         }
         if start > end || end >= header.plaintext_size {
             bail!("requested range out of bounds");
@@ -203,10 +502,10 @@ impl LocalEncryptedFsStore {
         let item_key = derive_item_key(recipient_dek, &header.nonce_prefix, recipient_id, item_id)?;
         let cipher = XChaCha20Poly1305::new(item_key.as_bytes().into());
 
-        let mut out = Vec::with_capacity((end - start + 1) as usize);
+        let mut ct = Vec::with_capacity(header.chunk_size as usize + TAG_LEN);
         for i in first_chunk..=last_chunk {
             let enc_len = header.chunk_plaintext_len(i) + TAG_LEN;
-            let mut ct = vec![0u8; enc_len];
+            ct.resize(enc_len, 0u8);
             file.read_exact(&mut ct).await?;
             let is_final = i + 1 == chunk_count;
             let pt = decrypt_chunk(
@@ -221,9 +520,53 @@ impl LocalEncryptedFsStore {
             let chunk_start_pt = i * cs;
             let s = start.saturating_sub(chunk_start_pt) as usize;
             let e = (end + 1 - chunk_start_pt).min(pt.len() as u64) as usize;
-            out.extend_from_slice(&pt[s..e]);
+            writer.write_all(&pt[s..e]).await?;
         }
-        Ok(out)
+        writer.flush().await?;
+        Ok(())
+    }
+
+    /// Streams the full decrypted plaintext into a `futures_util::io::AsyncWrite` sink
+    /// (used directly with `async_zip::EntryStreamWriter`) using constant RAM.
+    pub async fn stream_decrypted_to<W: futures_util::io::AsyncWrite + Unpin>(
+        &self,
+        storage_key: &str,
+        recipient_dek: &SecretKey,
+        recipient_id: &str,
+        item_id: &str,
+        writer: &mut W,
+    ) -> Result<()> {
+        let path = self.resolve_key(storage_key)?;
+        let mut file = File::open(&path).await?;
+        let mut hdr = [0u8; HEADER_LEN];
+        file.read_exact(&mut hdr).await?;
+        let header = parse_header(&hdr)?;
+
+        let item_key = derive_item_key(recipient_dek, &header.nonce_prefix, recipient_id, item_id)?;
+        let cipher = XChaCha20Poly1305::new(item_key.as_bytes().into());
+        let chunk_count = header.chunk_count();
+        let mut ct = Vec::with_capacity(header.chunk_size as usize + TAG_LEN);
+
+        for i in 0..chunk_count {
+            let enc_len = header.chunk_plaintext_len(i) + TAG_LEN;
+            ct.resize(enc_len, 0u8);
+            file.read_exact(&mut ct).await?;
+            let is_final = i + 1 == chunk_count;
+            let pt = decrypt_chunk(
+                &cipher,
+                &header.nonce_prefix,
+                recipient_id,
+                item_id,
+                i,
+                is_final,
+                &ct,
+            )?;
+            if !pt.is_empty() {
+                writer.write_all(&pt).await?;
+            }
+        }
+        writer.flush().await?;
+        Ok(())
     }
 
     pub async fn read_decrypted_all(
@@ -235,7 +578,6 @@ impl LocalEncryptedFsStore {
     ) -> Result<Vec<u8>> {
         let header = self.read_header(storage_key).await?;
         if header.plaintext_size == 0 {
-            // Still authenticate empty chunk!
             let ct = self
                 .read_raw_range(storage_key, HEADER_LEN as u64, TAG_LEN)
                 .await?;
@@ -286,6 +628,27 @@ impl LocalEncryptedFsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::stream::encrypt_bytes;
+    use futures_util::stream;
+
+    fn chunk_stream(data: &[u8], piece_size: usize) -> impl Stream<Item = Result<Bytes>> {
+        let parts: Vec<Result<Bytes>> = if data.is_empty() {
+            vec![]
+        } else {
+            data.chunks(piece_size)
+                .map(|c| Ok(Bytes::copy_from_slice(c)))
+                .collect()
+        };
+        stream::iter(parts)
+    }
+
+    fn count_tmp_files(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .count()
+    }
 
     #[tokio::test]
     async fn store_roundtrip_range_and_delete() {
@@ -340,5 +703,113 @@ mod tests {
 
         store.delete(&stored.storage_key).await.unwrap();
         assert!(!store.exists(&stored.storage_key).await);
+    }
+
+    #[tokio::test]
+    async fn streaming_encrypt_matches_bytes_across_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LocalEncryptedFsStore::new(tmp.path().to_path_buf());
+        store.ensure_root().unwrap();
+
+        let dek = SecretKey::generate();
+        let sizes = [0usize, 1, 65_535, 65_536, 65_537, 131_072, 200_000];
+        let nonce_prefix = [0x5Au8; 16];
+
+        for size in sizes {
+            let pt: Vec<u8> = (0..size)
+                .map(|i| (i.wrapping_mul(29) & 0xFF) as u8)
+                .collect();
+            let mut st = chunk_stream(&pt, 1000);
+            let streamed = store
+                .put_encrypted_stream_with_nonce(&dek, "rec-s", "item-s", nonce_prefix, &mut st)
+                .await
+                .unwrap();
+            assert_eq!(streamed.plaintext_size, size as u64);
+
+            let disk_bytes = std::fs::read(tmp.path().join(&streamed.storage_key)).unwrap();
+            assert_eq!(disk_bytes.len() as u64, streamed.encrypted_size);
+            assert_eq!(
+                crate::crypto::sha256_hex(&disk_bytes),
+                streamed.sha256_cipher
+            );
+
+            let dec = store
+                .read_decrypted_all(&streamed.storage_key, &dek, "rec-s", "item-s")
+                .await
+                .unwrap();
+            assert_eq!(dec, pt, "mismatch at boundary size {}", size);
+
+            // Compare exact byte-for-byte against deterministic in-memory encoder
+            let expected = crate::crypto::stream::encrypt_bytes_deterministic(
+                &dek,
+                "rec-s",
+                "item-s",
+                &pt,
+                nonce_prefix,
+                DEFAULT_CHUNK_SIZE,
+            )
+            .unwrap();
+            assert_eq!(disk_bytes, expected, "wire mismatch at size {}", size);
+
+            // Stream decrypted into futures AsyncWrite sink
+            let mut sink = Vec::new();
+            store
+                .stream_decrypted_to(&streamed.storage_key, &dek, "rec-s", "item-s", &mut sink)
+                .await
+                .unwrap();
+            assert_eq!(sink, pt);
+        }
+
+        assert_eq!(count_tmp_files(tmp.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn streaming_raw_lsct_validates_and_cleans_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LocalEncryptedFsStore::new(tmp.path().to_path_buf());
+        store.ensure_root().unwrap();
+
+        let dek = SecretKey::generate();
+        let pt: Vec<u8> = (0..140_000).map(|i| (i % 199) as u8).collect();
+        let enc = encrypt_bytes(&dek, "rec-e2ee", "item-e2ee", &pt).unwrap();
+
+        // Valid upload in tiny 17-byte fragments (splits even the 33-byte header)
+        let ok = store
+            .put_raw_lsct_stream(chunk_stream(&enc, 17))
+            .await
+            .unwrap();
+        assert_eq!(ok.plaintext_size, pt.len() as u64);
+        assert_eq!(ok.encrypted_size, enc.len() as u64);
+        assert_eq!(ok.sha256_cipher, crate::crypto::sha256_hex(&enc));
+
+        // Truncated rejected + no leftover .tmp files
+        assert!(store
+            .put_raw_lsct_stream(chunk_stream(&enc[..enc.len() - 1], 4096))
+            .await
+            .is_err());
+
+        // Oversized rejected + no leftover .tmp files
+        let mut big = enc.clone();
+        big.push(0xFF);
+        assert!(store
+            .put_raw_lsct_stream(chunk_stream(&big, 4096))
+            .await
+            .is_err());
+
+        // Invalid magic rejected
+        let mut bad_magic = enc.clone();
+        bad_magic[0] = b'X';
+        assert!(store
+            .put_raw_lsct_stream(chunk_stream(&bad_magic, 4096))
+            .await
+            .is_err());
+
+        // Header too short rejected
+        assert!(store
+            .put_raw_lsct_stream(chunk_stream(&enc[..10], 5))
+            .await
+            .is_err());
+
+        assert_eq!(count_tmp_files(tmp.path()), 0);
     }
 }

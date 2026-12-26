@@ -428,6 +428,59 @@ pub async fn emergency_unlock(
     Ok(Json(json!({ "ok": true, "state": snap })))
 }
 
+#[derive(Deserialize)]
+pub struct ChangePasswordReq {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<ChangePasswordReq>,
+) -> AppResult<Json<Value>> {
+    let sess = require_session_csrf(&state, &jar, &headers).await?;
+    let now = now_utc();
+
+    let row = sqlx::query("SELECT username, password_hash FROM owner_account WHERE id = 1")
+        .fetch_one(&state.pool)
+        .await?;
+    let username: String = row.get("username");
+    let current_hash: String = row.get("password_hash");
+
+    if !verify_password(&req.current_password, &current_hash) {
+        return Err(AppError::unauthorized("invalid current password"));
+    }
+    validate_password_policy(&req.new_password)
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+
+    let new_hash = hash_password(&req.new_password)?;
+    sqlx::query("UPDATE owner_account SET password_hash = ?, updated_at = ? WHERE id = 1")
+        .bind(new_hash)
+        .bind(now)
+        .execute(&state.pool)
+        .await?;
+
+    // Invalidate all other sessions while keeping the caller's active session.
+    sqlx::query("DELETE FROM sessions WHERE id != ?")
+        .bind(&sess.id)
+        .execute(&state.pool)
+        .await?;
+
+    append_audit(
+        &state.pool,
+        "security",
+        "password_changed",
+        &username,
+        None,
+        now,
+    )
+    .await?;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
 fn build_session_cookie(raw_token: &str, secure: bool) -> Cookie<'static> {
     Cookie::build((SESSION_COOKIE_NAME, raw_token.to_string()))
         .path("/")

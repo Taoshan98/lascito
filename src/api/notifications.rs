@@ -89,17 +89,20 @@ pub async fn test_smtp(
     if !cfg.enabled {
         return Err(AppError::bad_request("SMTP is disabled"));
     }
-    let sim_email: String =
-        sqlx::query_scalar("SELECT simulation_email FROM owner_account WHERE id = 1")
+    let (sim_email, owner_locale): (String, String) = {
+        let row = sqlx::query("SELECT simulation_email, locale FROM owner_account WHERE id = 1")
             .fetch_one(&state.pool)
             .await?;
+        (row.get("simulation_email"), row.get("locale"))
+    };
+    let tpl = crate::notify::templates::render_smtp_test_email(&owner_locale);
 
     send_email_now(
         &cfg,
         &DeliveryTarget::SimulationOnly(sim_email.clone()),
-        "SMTP test message",
-        "This is a test email from Lascito confirming your SMTP relay works.",
-        None,
+        &tpl.subject,
+        &tpl.text,
+        Some(&tpl.html),
     )
     .await
     .map_err(|e| AppError::bad_request(format!("SMTP send failed: {}", e)))?;

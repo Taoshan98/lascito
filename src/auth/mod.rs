@@ -48,7 +48,7 @@ pub fn generate_totp_enrollment(username: &str) -> Result<(String, String, Strin
     Ok((base32, otpauth_url, qr_base64))
 }
 
-fn build_totp(secret_base32: &str, username: &str) -> Result<Totp> {
+pub fn build_totp(secret_base32: &str, username: &str) -> Result<Totp> {
     let secret = TotpSecret::try_from_base32(secret_base32)
         .map_err(|e| anyhow!("invalid TOTP secret: {:?}", e))?;
     TotpBuilder::new()
