@@ -10,12 +10,12 @@
     Shield,
     Users,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch } from '../lib/api';
-  import { randomBytes, wrapDekWithPassphrase } from '../lib/crypto';
+  import { encryptItemField, randomBytes, wrapDekWithPassphrase } from '../lib/crypto';
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { t, type Locale } from '../lib/i18n';
   import { formatRecipientStatus, formatTier, initials } from '../lib/labels';
@@ -45,7 +45,9 @@
   let newEmail = $state('');
   let newLocale = $state<Locale>('it');
   let newTier = $state('silent_link');
+  let newDeliveryMode = $state<'portal' | 'email_direct'>('portal');
   let newDelay = $state(0);
+  let newIntro = $state('');
   let newPin = $state('');
   let newPartBHint = $state('');
   let newPassphrase = $state('');
@@ -82,9 +84,15 @@
     try {
       const id = crypto.randomUUID();
       let key_envelope: unknown = undefined;
+      let introPayload: string | undefined = undefined;
       if (newTier === 'e2ee_passphrase') {
         const dek = randomBytes(32);
         key_envelope = await wrapDekWithPassphrase(newPassphrase, id, dek, newPassHint || undefined);
+        if (newIntro.trim()) {
+          introPayload = encryptItemField(dek, id, 'intro', newIntro.trim());
+        }
+      } else if (newTier !== 'e2ee_invite_xwing' && newIntro.trim()) {
+        introPayload = newIntro.trim();
       }
       const res = await apiFetch<{ id: string; split_part_a?: string; split_part_b?: string }>('/recipients', {
         method: 'POST',
@@ -94,7 +102,9 @@
           email: newEmail,
           locale: newLocale,
           security_tier: newTier,
+          delivery_mode: newTier === 'silent_link' ? newDeliveryMode : 'portal',
           delivery_delay_days: Number(newDelay) || 0,
+          intro_message: introPayload,
           soft_pin: newTier === 'silent_link' && newPin ? newPin : undefined,
           part_b_hint: newTier === 'split_channel' && newPartBHint ? newPartBHint : undefined,
           key_envelope,
@@ -103,7 +113,9 @@
       await closeDialog(createDialog);
       newName = '';
       newEmail = '';
+      newDeliveryMode = 'portal';
       newDelay = 0;
+      newIntro = '';
       newPin = '';
       newPartBHint = '';
       newPassphrase = '';
@@ -300,10 +312,20 @@
     </fieldset>
 
     {#if newTier === 'silent_link'}
-      <div>
-        <label for="nr-pin" class="field-label">{t(locale, 'softPin')}</label>
-        <input id="nr-pin" type="text" inputmode="numeric" placeholder="es. 1995" bind:value={newPin} />
-        <span class="field-hint">{t(locale, 'softPinHint')}</span>
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label for="nr-pin" class="field-label">{t(locale, 'softPin')}</label>
+          <input id="nr-pin" type="text" inputmode="numeric" placeholder="es. 1995" bind:value={newPin} />
+          <span class="field-hint">{t(locale, 'softPinHint')}</span>
+        </div>
+        <div>
+          <label for="nr-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
+          <select id="nr-mode" bind:value={newDeliveryMode}>
+            <option value="portal">{t(locale, 'deliveryPortal')}</option>
+            <option value="email_direct">{t(locale, 'deliveryEmailDirect')}</option>
+          </select>
+          <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
+        </div>
       </div>
     {:else if newTier === 'split_channel'}
       <div>
@@ -328,6 +350,14 @@
           <label for="nr-phint" class="field-label">{t(locale, 'secretPhraseHint')}</label>
           <input id="nr-phint" type="text" bind:value={newPassHint} />
         </div>
+      </div>
+    {/if}
+
+    {#if newTier !== 'e2ee_invite_xwing'}
+      <div>
+        <label for="nr-intro" class="field-label">{t(locale, 'introMessage')}</label>
+        <textarea id="nr-intro" rows="2" bind:value={newIntro}></textarea>
+        <span class="field-hint">{t(locale, 'introMessageHint')}</span>
       </div>
     {/if}
 

@@ -8,7 +8,7 @@
     Lock,
     LockOpen,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
@@ -16,15 +16,19 @@
   import {
     decryptItemField,
     decryptLsct,
+    deriveXWingKeypairFromSeed,
+    isXWingWrappedPayload,
     openXWingSeedBackup,
     unwrapDekWithPassphrase,
     unwrapDekWithXWingSeed,
+    unwrapItemDekWithXWing,
     type E2eePassphraseEnvelope,
     type E2eeXWingEnvelope,
   } from '../lib/crypto';
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { applyHtmlLang, t, type Locale } from '../lib/i18n';
   import { renderSafeMarkdown } from '../lib/sanitize';
+  import { buildDecryptedZip, sanitizeZipFilename, type ZipInputEntry } from '../lib/zip';
 
   let { token }: { token: string } = $props();
 
@@ -64,11 +68,18 @@
   let xwingSeed = $state('');
   let backupPass = $state('');
   let unlockedDek = $state<Uint8Array | null>(null);
+  let unlockedXWingSecret = $state<Uint8Array | null>(null);
+  let itemDekCache = new Map<string, Uint8Array>();
   let decryptedMediaUrls = $state<Record<string, string>>({});
+  let decryptedMediaBytes = new Map<string, Uint8Array>();
+  let zipping = $state(false);
+  let zipProgress = $state('');
   let busy = $state(false);
   let lightboxUrl = $state('');
   let lightboxAlt = $state('');
   let lightboxDialog: HTMLDialogElement | undefined = $state();
+
+  let isUnlockedClient = $derived(Boolean(unlockedDek || unlockedXWingSecret));
 
   async function loadInitial() {
     if (typeof window !== 'undefined' && window.location.hash.length > 1) {
@@ -110,6 +121,7 @@
     if (!data) return;
     busy = true;
     error = '';
+    itemDekCache.clear();
     try {
       if (data.security_tier === 'e2ee_passphrase') {
         unlockedDek = await unwrapDekWithPassphrase(
@@ -123,7 +135,15 @@
         if (!seed && env.encrypted_seed_backup && backupPass) {
           seed = await openXWingSeedBackup(env.encrypted_seed_backup, backupPass);
         }
-        unlockedDek = unwrapDekWithXWingSeed(seed, data.recipient_id, env);
+        const pair = deriveXWingKeypairFromSeed(seed);
+        if (env.public_key && pair.publicKeyB64 !== env.public_key) {
+          throw new Error('Public key mismatch');
+        }
+        unlockedXWingSecret = pair.secretKey;
+        // Backwards compatibility for legacy recipient-level sealed X-Wing envelopes
+        if (env.wrapped_dek && env.kem_ciphertext) {
+          unlockedDek = unwrapDekWithXWingSeed(seed, data.recipient_id, env);
+        }
       }
     } catch {
       error = t(data.locale, 'wrongKeyOrPhrase');
@@ -132,16 +152,83 @@
     }
   }
 
+  function parseXWingPayload(raw: unknown): { xwing_key: Parameters<typeof unwrapItemDekWithXWing>[3]; data?: string } | null {
+    if (typeof raw !== 'string') return null;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return isXWingWrappedPayload(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resolveItemDek(item: PortalItem): Uint8Array | null {
+    if (!data) return null;
+    const cached = itemDekCache.get(item.id);
+    if (cached) return cached;
+
+    if (item.is_client_encrypted && unlockedXWingSecret) {
+      const wrapped = parseXWingPayload(item.payload);
+      if (wrapped) {
+        const dek = unwrapItemDekWithXWing(unlockedXWingSecret, data.recipient_id, item.id, wrapped.xwing_key);
+        itemDekCache.set(item.id, dek);
+        return dek;
+      }
+    }
+    return unlockedDek;
+  }
+
+  function resolveIntro(): string | null {
+    if (!data?.intro_message) return null;
+    if (!data.client_decrypt_required) return data.intro_message;
+    try {
+      const wrapped = parseXWingPayload(data.intro_message);
+      if (wrapped && unlockedXWingSecret && wrapped.data) {
+        const introDek = unwrapItemDekWithXWing(
+          unlockedXWingSecret,
+          data.recipient_id,
+          'intro',
+          wrapped.xwing_key,
+        );
+        return decryptItemField(introDek, data.recipient_id, 'intro', wrapped.data);
+      }
+      if (unlockedDek) {
+        return decryptItemField(unlockedDek, data.recipient_id, 'intro', data.intro_message);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   function resolveTitle(item: PortalItem): string {
     if (!item.is_client_encrypted) return item.title;
-    if (!unlockedDek || !data) return t(data?.locale ?? 'it', 'protectedContent');
-    return decryptItemField(unlockedDek, data.recipient_id, `${item.id}:title`, item.title);
+    if (!data) return t('it', 'protectedContent');
+    const dek = resolveItemDek(item);
+    if (!dek) return t(data.locale, 'protectedContent');
+    try {
+      return decryptItemField(dek, data.recipient_id, `${item.id}:title`, item.title);
+    } catch {
+      return t(data.locale, 'protectedContent');
+    }
   }
 
   function resolvePayload(item: PortalItem): Record<string, unknown> {
     if (!item.is_client_encrypted) return (item.payload as Record<string, unknown>) || {};
-    if (!unlockedDek || !data || typeof item.payload !== 'string') return {};
-    return JSON.parse(decryptItemField(unlockedDek, data.recipient_id, item.id, item.payload));
+    if (!data || typeof item.payload !== 'string') return {};
+    const dek = resolveItemDek(item);
+    if (!dek) return {};
+    try {
+      const wrapped = parseXWingPayload(item.payload);
+      if (wrapped) {
+        return wrapped.data
+          ? (JSON.parse(decryptItemField(dek, data.recipient_id, item.id, wrapped.data)) as Record<string, unknown>)
+          : {};
+      }
+      return JSON.parse(decryptItemField(dek, data.recipient_id, item.id, item.payload)) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
   }
 
   function markdownAction(node: HTMLElement, text: string) {
@@ -153,15 +240,80 @@
     };
   }
 
-  async function decryptMediaBlob(item: PortalItem) {
-    if (!data || !unlockedDek || decryptedMediaUrls[item.id]) return;
+  async function decryptMediaBytes(item: PortalItem): Promise<Uint8Array | null> {
+    if (!data) return null;
+    const existing = decryptedMediaBytes.get(item.id);
+    if (existing) return existing;
+    const dek = resolveItemDek(item);
+    if (!dek) return null;
     const resp = await fetch(`/api/v1/portal/${token}/media/${item.id}`);
+    if (!resp.ok) throw new Error('Download failed');
     const enc = new Uint8Array(await resp.arrayBuffer());
-    const pt = decryptLsct(unlockedDek, data.recipient_id, item.id, enc);
-    const url = URL.createObjectURL(
-      new Blob([pt.buffer as ArrayBuffer], { type: item.content_type || 'application/octet-stream' }),
-    );
-    decryptedMediaUrls = { ...decryptedMediaUrls, [item.id]: url };
+    const pt = decryptLsct(dek, data.recipient_id, item.id, enc);
+    decryptedMediaBytes.set(item.id, pt);
+    return pt;
+  }
+
+  async function decryptMediaBlob(item: PortalItem) {
+    if (!data || decryptedMediaUrls[item.id]) return;
+    try {
+      const pt = await decryptMediaBytes(item);
+      if (!pt) return;
+      const url = URL.createObjectURL(
+        new Blob([pt.buffer as ArrayBuffer], { type: item.content_type || 'application/octet-stream' }),
+      );
+      decryptedMediaUrls = { ...decryptedMediaUrls, [item.id]: url };
+    } catch {
+      error = t(data.locale, 'wrongKeyOrPhrase');
+    }
+  }
+
+  async function downloadClientZip() {
+    if (!data?.items || zipping) return;
+    zipping = true;
+    error = '';
+    const encText = new TextEncoder();
+    const entries: ZipInputEntry[] = [];
+    try {
+      const total = data.items.length;
+      for (let i = 0; i < total; i++) {
+        const item = data.items[i];
+        zipProgress = `${i + 1}/${total}`;
+        const safeTitle = sanitizeZipFilename(resolveTitle(item));
+        const idxPrefix = String(i + 1).padStart(2, '0');
+
+        if (item.item_type === 'letter') {
+          const payload = resolvePayload(item);
+          const md = String(payload.markdown ?? '');
+          entries.push({ path: `${idxPrefix}-${safeTitle}.md`, data: encText.encode(md) });
+        } else if (item.item_type === 'external_ref') {
+          const payload = resolvePayload(item);
+          entries.push({
+            path: `${idxPrefix}-${safeTitle}-reference.json`,
+            data: encText.encode(JSON.stringify(payload, null, 2)),
+          });
+        } else if (item.item_type === 'managed_media') {
+          const pt = await decryptMediaBytes(item);
+          if (pt) {
+            entries.push({ path: `media/${idxPrefix}-${safeTitle}`, data: pt, store: true });
+          }
+        }
+      }
+      const blob = await buildDecryptedZip(entries);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `lascito-${sanitizeZipFilename(data.recipient_name)}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      zipping = false;
+      zipProgress = '';
+    }
   }
 
   function mediaUrl(item: PortalItem): string {
@@ -255,7 +407,7 @@
           <span>{t(data.locale, 'openEnvelope')}</span>
         </button>
       </form>
-    {:else if data.client_decrypt_required && !unlockedDek}
+    {:else if data.client_decrypt_required && !isUnlockedClient}
       <form class="card max-w-md mx-auto p-5 sm:p-7 space-y-5" onsubmit={unlockClientE2ee}>
         <div class="flex items-start gap-2.5 text-sm" style="color: var(--ink-muted)">
           <Lock size={16} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
@@ -297,12 +449,29 @@
         </button>
       </form>
     {:else}
-      {#if !data.client_decrypt_required}
+      {@const openingMessage = resolveIntro()}
+      {#if openingMessage}
+        <div
+          class="card p-5 sm:p-7 border-l-4"
+          style="border-inline-start-color: var(--accent); background-color: var(--surface-elevated)"
+        >
+          <p class="whitespace-pre-line prose-editorial text-base leading-relaxed">{openingMessage}</p>
+        </div>
+      {/if}
+
+      {#if (data.items?.length ?? 0) > 0}
         <div class="flex justify-end">
-          <a href="/api/v1/portal/{token}/download.zip" class="btn btn-secondary btn-sm">
-            <Download size={16} strokeWidth={1.9} aria-hidden="true" />
-            <span>{t(data.locale, 'portalDownloadZip')}</span>
-          </a>
+          {#if !data.client_decrypt_required}
+            <a href="/api/v1/portal/{token}/download.zip" class="btn btn-secondary btn-sm">
+              <Download size={16} strokeWidth={1.9} aria-hidden="true" />
+              <span>{t(data.locale, 'portalDownloadZip')}</span>
+            </a>
+          {:else}
+            <button type="button" class="btn btn-secondary btn-sm" disabled={zipping} onclick={downloadClientZip}>
+              <Download size={16} strokeWidth={1.9} aria-hidden="true" />
+              <span>{zipping ? `${t(data.locale, 'preparingZip')} ${zipProgress}` : t(data.locale, 'portalDownloadZip')}</span>
+            </button>
+          {/if}
         </div>
       {/if}
 

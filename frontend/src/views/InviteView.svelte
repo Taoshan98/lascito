@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CircleCheck, Feather } from 'lucide-svelte';
+  import { CircleCheck, Feather } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';

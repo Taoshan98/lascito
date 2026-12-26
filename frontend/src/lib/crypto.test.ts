@@ -1,22 +1,28 @@
 import { describe, expect, it } from 'vitest';
+import { unzipSync } from 'fflate';
 import {
   b64urlDecode,
   decryptItemField,
   decryptLsct,
+  deriveXWingKeypairFromSeed,
   encryptItemField,
   encryptLsct,
   encryptLsctDeterministic,
   generateXWingIdentity,
   hexToBytes,
+  isXWingWrappedPayload,
   openXWingSeedBackup,
   randomBytes,
   sealXWingSeedBackup,
   sha256Hex,
   unwrapDekWithPassphrase,
   unwrapDekWithXWingSeed,
+  unwrapItemDekWithXWing,
   wrapDekWithPassphrase,
   wrapDekWithXWing,
+  wrapItemDekWithXWing,
 } from './crypto';
+import { buildDecryptedZip } from './zip';
 
 // Pinned golden vector emitted by `cargo test crypto::stream::tests::cross_language_deterministic_vector`
 const RUST_LSCT_V1_SHA256 = '51ba50e826d8cdb5aab9a6f9101af5b2b6d1ad903a87b395c3c8dce8386dd52f';
@@ -91,4 +97,57 @@ describe('LSCT v1 cross-language & Post-Quantum crypto', () => {
     const restored = await openXWingSeedBackup(backup, 'backup-pass-123');
     expect(restored).toBe(id.seedB64);
   }, 30_000);
+
+  it('supports multi-session per-item X-Wing encapsulation and client ZIP assembly', async () => {
+    const id = generateXWingIdentity();
+    const wrong = generateXWingIdentity();
+    const recipientId = 'rec-ms';
+
+    // Session 1: owner has ONLY publicKeyB64, encrypts letter + LSCT media blob
+    const dek1 = randomBytes(32);
+    const wrap1 = wrapItemDekWithXWing(id.publicKeyB64, recipientId, 'item-1', dek1);
+    const t1 = encryptItemField(dek1, recipientId, 'item-1:title', 'Lettera 1');
+    const d1 = encryptItemField(dek1, recipientId, 'item-1', JSON.stringify({ markdown: 'Ciao' }));
+    const payload1 = { v: 1 as const, xwing_key: wrap1, data: d1 };
+    expect(isXWingWrappedPayload(payload1)).toBe(true);
+
+    const mediaPt = randomBytes(70_000);
+    const dekMedia = randomBytes(32);
+    const wrapMedia = wrapItemDekWithXWing(id.publicKeyB64, recipientId, 'media-1', dekMedia);
+    const mediaEnc = encryptLsct(dekMedia, recipientId, 'media-1', mediaPt);
+
+    // Session 2 (independent): owner still has ONLY publicKeyB64, adds a note
+    const dek2 = randomBytes(32);
+    const wrap2 = wrapItemDekWithXWing(id.publicKeyB64, recipientId, 'item-2', dek2);
+    const d2 = encryptItemField(dek2, recipientId, 'item-2', JSON.stringify({ notes: 'Chiave' }));
+
+    // Recipient recovers keypair from seed and verifies public key matches
+    const derived = deriveXWingKeypairFromSeed(id.seedB64);
+    expect(derived.publicKeyB64).toBe(id.publicKeyB64);
+
+    const rDek1 = unwrapItemDekWithXWing(derived.secretKey, recipientId, 'item-1', wrap1);
+    expect(decryptItemField(rDek1, recipientId, 'item-1:title', t1)).toBe('Lettera 1');
+    expect(JSON.parse(decryptItemField(rDek1, recipientId, 'item-1', d1)).markdown).toBe('Ciao');
+
+    const rDek2 = unwrapItemDekWithXWing(derived.secretKey, recipientId, 'item-2', wrap2);
+    expect(JSON.parse(decryptItemField(rDek2, recipientId, 'item-2', d2)).notes).toBe('Chiave');
+
+    const rDekMedia = unwrapItemDekWithXWing(derived.secretKey, recipientId, 'media-1', wrapMedia);
+    const mediaDec = decryptLsct(rDekMedia, recipientId, 'media-1', mediaEnc);
+    expect(mediaDec).toEqual(mediaPt);
+
+    // Wrong seed or wrong itemId must fail
+    expect(() => unwrapItemDekWithXWing(wrong.secretKey, recipientId, 'item-1', wrap1)).toThrow();
+    expect(() => unwrapItemDekWithXWing(derived.secretKey, recipientId, 'other-item', wrap1)).toThrow();
+
+    // Client-side ZIP assembly roundtrip
+    const zipBlob = await buildDecryptedZip([
+      { path: '01-Lettera.md', data: new TextEncoder().encode('Ciao') },
+      { path: 'media/02-clip.bin', data: mediaDec, store: true },
+    ]);
+    const zipBuf = new Uint8Array(await zipBlob.arrayBuffer());
+    const extracted = unzipSync(zipBuf);
+    expect(new TextDecoder().decode(extracted['01-Lettera.md'])).toBe('Ciao');
+    expect(extracted['media/02-clip.bin']).toEqual(mediaPt);
+  });
 });

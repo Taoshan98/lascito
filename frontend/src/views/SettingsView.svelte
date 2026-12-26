@@ -13,7 +13,7 @@
     Trash2,
     UserCheck,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
@@ -79,13 +79,20 @@
   });
 
   let tg = $state({ enabled: false, bot_token: '', has_bot_token: false, owner_chat_id: '' });
-  let guardians = $state<{ id: string; name: string; email: string; locale: Locale; enabled: boolean }[]>([]);
+  let guardians = $state<{ id: string; name: string; email: string; telegram_chat_id?: string | null; locale: Locale; enabled: boolean }[]>([]);
   let healthLog = $state<{ id: number; ok: boolean; latency_ms: number | null; error_message: string | null; checked_at: number }[]>([]);
   let audit = $state<{ id: number; category: string; action: string; actor: string; created_at: number }[]>([]);
 
   let gName = $state('');
   let gEmail = $state('');
+  let gTelegram = $state('');
   let gLocale = $state<Locale>('it');
+
+  let curPassword = $state('');
+  let newPassword = $state('');
+  let confirmPassword = $state('');
+  let pwError = $state('');
+  let pwFeedback = $state('');
 
   let totpData = $state<{ secret_base32: string; qr_png_base64: string; recovery_codes: string[] } | null>(null);
   let totpConfirmCode = $state('');
@@ -337,13 +344,46 @@
     try {
       await apiFetch('/guardians', {
         method: 'POST',
-        body: JSON.stringify({ name: gName, email: gEmail, locale: gLocale, enabled: true }),
+        body: JSON.stringify({
+          name: gName,
+          email: gEmail,
+          telegram_chat_id: gTelegram.trim() || undefined,
+          locale: gLocale,
+          enabled: true,
+        }),
       });
       gName = '';
       gEmail = '';
+      gTelegram = '';
       await loadAll();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function submitChangePassword(e: SubmitEvent) {
+    e.preventDefault();
+    pwError = '';
+    pwFeedback = '';
+    if (newPassword !== confirmPassword) {
+      pwError = t(locale, 'passwordsMismatch');
+      return;
+    }
+    busy = true;
+    try {
+      await apiFetch('/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: curPassword, new_password: newPassword }),
+      });
+      curPassword = '';
+      newPassword = '';
+      confirmPassword = '';
+      pwFeedback = t(locale, 'passwordChanged');
+      await loadAll();
+    } catch (err) {
+      pwError = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
     }
   }
 
@@ -702,6 +742,11 @@
           <input id="ge" type="email" autocorrect="off" autocapitalize="none" required bind:value={gEmail} />
         </div>
         <div>
+          <label for="gtg" class="field-label">{t(locale, 'guardianTelegramOptional')}</label>
+          <input id="gtg" type="text" inputmode="numeric" autocorrect="off" autocapitalize="none" placeholder="es. 123456789" bind:value={gTelegram} />
+          <span class="field-hint">{t(locale, 'guardianTelegramHint')}</span>
+        </div>
+        <div>
           <label for="gl" class="field-label">{t(locale, 'language')}</label>
           <select id="gl" bind:value={gLocale}>
             <option value="it">IT</option>
@@ -731,6 +776,12 @@
                   </div>
                 </div>
                 <div class="flex items-center gap-2 shrink-0">
+                  {#if g.telegram_chat_id}
+                    <span class="pill pill-accent">
+                      <MessageCircle size={12} strokeWidth={2} aria-hidden="true" />
+                      <span>Telegram</span>
+                    </span>
+                  {/if}
                   <span class="pill pill-neutral">{g.locale.toUpperCase()}</span>
                   <button
                     type="button"
@@ -751,8 +802,8 @@
 
   <!-- Tab 4: Security -->
   {#if activeTab === 'security'}
-    <div role="tabpanel" aria-labelledby="settings-tab-security" class="space-y-5">
-      <section class="card max-w-3xl space-y-5">
+    <div role="tabpanel" aria-labelledby="settings-tab-security" class="grid gap-6 xl:grid-cols-2 items-start">
+      <section class="card space-y-5">
         <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div class="space-y-1.5 max-w-xl">
             <div class="flex flex-wrap items-center gap-2.5">
@@ -784,6 +835,34 @@
           </div>
         </div>
       </section>
+
+      <form class="card space-y-4" onsubmit={submitChangePassword}>
+        <h2 class="text-lg font-bold">{t(locale, 'changePasswordTitle')}</h2>
+        {#if pwError}
+          <AlertBanner kind="error" message={pwError} {locale} onDismiss={() => (pwError = '')} />
+        {/if}
+        {#if pwFeedback}
+          <AlertBanner kind="success" message={pwFeedback} {locale} onDismiss={() => (pwFeedback = '')} />
+        {/if}
+        <div>
+          <label for="cp-cur" class="field-label">{t(locale, 'currentPassword')}</label>
+          <PasswordInput id="cp-cur" autocomplete="current-password" required {locale} bind:value={curPassword} />
+        </div>
+        <div>
+          <label for="cp-new" class="field-label">{t(locale, 'newPassword')}</label>
+          <PasswordInput id="cp-new" autocomplete="new-password" minlength={10} required ariaDescribedby="cp-hint" {locale} bind:value={newPassword} />
+          <span id="cp-hint" class="field-hint">{t(locale, 'passwordHint')}</span>
+        </div>
+        <div>
+          <label for="cp-conf" class="field-label">{t(locale, 'confirmPassword')}</label>
+          <PasswordInput id="cp-conf" autocomplete="new-password" minlength={10} required {locale} bind:value={confirmPassword} />
+        </div>
+        <div class="flex justify-end">
+          <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
+            {t(locale, 'changePasswordTitle')}
+          </button>
+        </div>
+      </form>
     </div>
   {/if}
 

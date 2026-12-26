@@ -8,7 +8,7 @@
     Play,
     RefreshCw,
     ShieldCheck,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
   import { t, type Locale } from '../lib/i18n';

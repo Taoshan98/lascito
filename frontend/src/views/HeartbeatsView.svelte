@@ -7,7 +7,7 @@
     Smartphone,
     Trash2,
     X,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';

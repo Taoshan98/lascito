@@ -379,11 +379,42 @@ export interface E2eeXWingEnvelope {
   tier: 'e2ee_invite_xwing';
   kem: 'ml_kem768_x25519';
   public_key: string;
+  mode?: 'per_item';
   kem_ciphertext?: string;
   salt?: string;
   nonce?: string;
   wrapped_dek?: string;
   encrypted_seed_backup?: string;
+}
+
+export interface XWingItemKeyEnvelope {
+  v: 1;
+  kem: 'ml_kem768_x25519';
+  ct: string;
+  s: string;
+  n: string;
+  w: string;
+}
+
+export interface XWingWrappedPayload {
+  v: 1;
+  xwing_key: XWingItemKeyEnvelope;
+  data?: string;
+}
+
+export function isXWingWrappedPayload(val: unknown): val is XWingWrappedPayload {
+  if (!val || typeof val !== 'object') return false;
+  const o = val as Record<string, unknown>;
+  if (o.v !== 1 || !o.xwing_key || typeof o.xwing_key !== 'object') return false;
+  const k = o.xwing_key as Record<string, unknown>;
+  return (
+    k.v === 1 &&
+    k.kem === 'ml_kem768_x25519' &&
+    typeof k.ct === 'string' &&
+    typeof k.s === 'string' &&
+    typeof k.n === 'string' &&
+    typeof k.w === 'string'
+  );
 }
 
 export interface XWingIdentity {
@@ -402,6 +433,65 @@ export function generateXWingIdentity(existingSeed?: Uint8Array): XWingIdentity 
     publicKeyB64: b64urlEncode(keys.publicKey),
     secretKey: keys.secretKey,
   };
+}
+
+/** Derives both public and secret X-Wing keys from the recipient's 32-byte base64url seed. */
+export function deriveXWingKeypairFromSeed(seedB64: string): { publicKeyB64: string; secretKey: Uint8Array } {
+  const seed = b64urlDecode(seedB64.trim());
+  if (seed.length !== 32) throw new Error('X-Wing seed must be 32 bytes');
+  const keys = ml_kem768_x25519.keygen(seed);
+  return {
+    publicKeyB64: b64urlEncode(keys.publicKey),
+    secretKey: keys.secretKey,
+  };
+}
+
+/**
+ * Multi-session Post-Quantum per-item encapsulation: wraps a fresh 32-byte `item_dek`
+ * under the recipient's X-Wing public key using ephemeral `ML-KEM-768 + X25519`.
+ * Domain-separated with `lascito:v1:xwing-item:{recipient_id}:{item_id}`.
+ */
+export function wrapItemDekWithXWing(
+  publicKeyB64: string,
+  recipientId: string,
+  itemId: string,
+  itemDek: Uint8Array,
+): XWingItemKeyEnvelope {
+  if (itemDek.length !== 32) throw new Error('itemDek must be 32 bytes');
+  const publicKey = b64urlDecode(publicKeyB64);
+  const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(publicKey);
+  const salt = randomBytes(16);
+  const nonce = randomBytes(24);
+  const info = enc.encode(`lascito:v1:xwing-item:${recipientId}:${itemId}`);
+  const kek = hkdf(sha256, sharedSecret, salt, info, 32);
+  const wrapped = xchacha20poly1305(kek, nonce, info).encrypt(itemDek);
+  return {
+    v: 1,
+    kem: 'ml_kem768_x25519',
+    ct: b64urlEncode(cipherText),
+    s: b64urlEncode(salt),
+    n: b64urlEncode(nonce),
+    w: b64urlEncode(wrapped),
+  };
+}
+
+/** Recovers a per-item 32-byte `item_dek` using the recipient's X-Wing secret key. */
+export function unwrapItemDekWithXWing(
+  secretKey: Uint8Array,
+  recipientId: string,
+  itemId: string,
+  keyEnv: XWingItemKeyEnvelope,
+): Uint8Array {
+  if (keyEnv.v !== 1 || keyEnv.kem !== 'ml_kem768_x25519') {
+    throw new Error('Unsupported X-Wing item key envelope');
+  }
+  const cipherText = b64urlDecode(keyEnv.ct);
+  const sharedSecret = ml_kem768_x25519.decapsulate(cipherText, secretKey);
+  const salt = b64urlDecode(keyEnv.s);
+  const nonce = b64urlDecode(keyEnv.n);
+  const info = enc.encode(`lascito:v1:xwing-item:${recipientId}:${itemId}`);
+  const kek = hkdf(sha256, sharedSecret, salt, info, 32);
+  return xchacha20poly1305(kek, nonce, info).decrypt(b64urlDecode(keyEnv.w));
 }
 
 /** Encapsulates a fresh `recipient_DEK` under the recipient's X-Wing public key. */

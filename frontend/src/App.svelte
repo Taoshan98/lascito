@@ -8,7 +8,7 @@
     Settings,
     ShieldCheck,
     Users,
-  } from 'lucide-svelte';
+  } from '@lucide/svelte';
   import { apiFetch, setCsrfToken } from './lib/api';
   import { applyHtmlLang, t, type Locale } from './lib/i18n';
   import SetupView from './views/SetupView.svelte';

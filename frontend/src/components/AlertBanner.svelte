@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-svelte';
+  import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from '@lucide/svelte';
   import { t, type Locale } from '../lib/i18n';
 
   let {

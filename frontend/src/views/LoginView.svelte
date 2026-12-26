@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Feather } from 'lucide-svelte';
+  import { Feather } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';

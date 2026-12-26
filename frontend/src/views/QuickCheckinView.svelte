@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CircleCheck, Feather } from 'lucide-svelte';
+  import { CircleCheck, Feather } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import { apiFetch } from '../lib/api';
   import { t, type Locale } from '../lib/i18n';

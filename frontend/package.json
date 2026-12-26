@@ -11,12 +11,13 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "@lucide/svelte": "^1.96.0",
     "@noble/ciphers": "^2.5.0",
     "@noble/hashes": "^2.5.1",
     "@noble/post-quantum": "^0.8.1",
     "dompurify": "^3.5.2",
+    "fflate": "^0.8.4",
     "hash-wasm": "^4.13.0",
-    "lucide-svelte": "^1.0.1",
     "marked": "^18.4.4"
   },
   "devDependencies": {

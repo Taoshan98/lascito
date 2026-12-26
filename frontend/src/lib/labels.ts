@@ -177,6 +177,9 @@ export function formatAuditCategory(cat: string, locale: Locale): string {
     case 'recipient': return it ? 'Destinatari' : 'Recipients';
     case 'guardian': return it ? 'Contatti fidati' : 'Trusted contacts';
     case 'heartbeat': return it ? 'Dispositivi' : 'Devices';
+    case 'delivery': return it ? 'Consegna' : 'Delivery';
+    case 'checkin': return it ? 'Conferme' : 'Check-ins';
+    case 'notifications':
     case 'notification':
     case 'smtp':
     case 'telegram': return it ? 'Notifiche' : 'Notifications';
@@ -203,6 +206,20 @@ export function formatAuditAction(action: string, locale: Locale): string {
     created: ['Creato', 'Created'],
     updated: ['Aggiornato', 'Updated'],
     deleted: ['Eliminato', 'Deleted'],
+    password_changed: ['Password aggiornata', 'Password changed'],
+    portal_tokens_revoked: ['Link del portale revocati', 'Portal links revoked'],
+    xwing_invite_accepted: ['Invito personale completato', 'Personal invite completed'],
+    recipient_dispatched: ['Busta inviata al destinatario', 'Envelope dispatched to recipient'],
+    reminder_sent: ['Promemoria inviato', 'Reminder sent'],
+    entered_grace: ['Iniziata attesa finale', 'Final waiting window started'],
+    guardian_pinged: ['Contatti fidati avvisati', 'Trusted contacts notified'],
+    paused_switch: ['Consegna messa in pausa da contatto fidato', 'Delivery paused by trusted contact'],
+    delivered_locked: ['Archivio consegnato e bloccato', 'Vault delivered and locked'],
+    active_reset: ['Conferma manuale registrata', 'Manual confirmation recorded'],
+    passive_extended: ['Scadenza estesa automaticamente', 'Deadline extended automatically'],
+    smtp_updated: ['Configurazione email aggiornata', 'Email settings updated'],
+    telegram_updated: ['Configurazione Telegram aggiornata', 'Telegram settings updated'],
+    started: ['Avviata', 'Started'],
     paused_by_guardian: ['Messo in pausa da contatto fidato', 'Paused by trusted contact'],
   };
   const found = map[action];
