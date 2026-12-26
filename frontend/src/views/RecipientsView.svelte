@@ -208,8 +208,8 @@
   {:else}
     <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
       {#each rows as r}
-        {@const tier = formatTier(r.security_tier, locale)}
-        {@const st = formatRecipientStatus(r.status, locale)}
+        {const tier = $derived(formatTier(r.security_tier, locale))}
+        {const st = $derived(formatRecipientStatus(r.status, locale))}
         <button type="button" class="card-interactive text-left space-y-4 w-full" onclick={() => navigate(`/recipients/${r.id}`)}>
           <div class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3.5 min-w-0">
@@ -239,7 +239,7 @@
   {/if}
 </div>
 
-<dialog bind:this={createDialog} use:modalDialog class="dialog-wide" aria-labelledby="new-rec-title">
+<dialog bind:this={createDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="new-rec-title">
   <div class="flex items-start justify-between gap-3 mb-5">
     <h1 id="new-rec-title" class="text-xl font-bold">{t(locale, 'newRecipient')}</h1>
     <button
@@ -289,8 +289,8 @@
       <legend class="field-label mb-2">{t(locale, 'protectionLevel')}</legend>
       <div class="grid gap-2.5 sm:grid-cols-2">
         {#each tierOptions as opt}
-          {@const Icon = opt.icon}
-          {@const selected = newTier === opt.val}
+          {const Icon = $derived(opt.icon)}
+          {const selected = $derived(newTier === opt.val)}
           <label
             class="flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-colors"
             style="border-color: {selected ? 'var(--accent)' : 'var(--border)'}; background-color: {selected ? 'var(--accent-soft)' : 'var(--surface-elevated)'}"
@@ -370,7 +370,7 @@
   </form>
 </dialog>
 
-<dialog bind:this={splitDialog} use:modalDialog={{ lightDismiss: false }} aria-labelledby="split-title">
+<dialog bind:this={splitDialog} {@attach modalDialog({ lightDismiss: false })} aria-labelledby="split-title">
   <div class="space-y-4">
     <h1 id="split-title" class="text-xl font-bold">{t(locale, 'saveCodeTitle')}</h1>
     <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'saveCodeDesc')}</p>

@@ -62,7 +62,7 @@
     {#if error}
       <AlertBanner kind="error" message={error} locale={info?.locale ?? 'it'} />
     {:else if done}
-      {@const loc = info?.locale ?? 'it'}
+      {const loc = $derived(info?.locale ?? 'it')}
       <div class="space-y-4">
         <div class="flex items-center gap-2 font-semibold" style="color: var(--safe)">
           <CircleCheck size={20} strokeWidth={2} aria-hidden="true" />

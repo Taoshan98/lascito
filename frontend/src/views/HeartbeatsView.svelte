@@ -221,6 +221,7 @@
     {#if events.length > 0}
       <section class="card space-y-3 min-w-0">
         <h2 class="text-lg font-bold">{t(locale, 'recentSignals')}</h2>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div tabindex="0" role="region" aria-label={t(locale, 'recentSignals')} class="table-wrapper">
           <table class="responsive-table">
             <thead>
@@ -252,7 +253,7 @@
   </div>
 </div>
 
-<dialog bind:this={tokenDialog} use:modalDialog={{ lightDismiss: false }} class="dialog-wide" aria-labelledby="hb-tok-title">
+<dialog bind:this={tokenDialog} {@attach modalDialog({ lightDismiss: false })} class="dialog-wide" aria-labelledby="hb-tok-title">
   <div class="flex items-start justify-between gap-3 mb-2">
     <h1 id="hb-tok-title" class="text-xl font-bold">{t(locale, 'tokenCreatedTitle')}</h1>
     <button

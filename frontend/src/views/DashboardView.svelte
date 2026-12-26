@@ -406,7 +406,7 @@
   {/if}
 </div>
 
-<dialog bind:this={unlockDialog} use:modalDialog aria-labelledby="unlock-title">
+<dialog bind:this={unlockDialog} {@attach modalDialog()} aria-labelledby="unlock-title">
   <div class="flex items-start justify-between gap-3 mb-3">
     <h1 id="unlock-title" class="text-xl font-bold">{t(locale, 'emergencyUnlock')}</h1>
     <button

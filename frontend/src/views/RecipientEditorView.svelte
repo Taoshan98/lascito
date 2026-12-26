@@ -629,8 +629,8 @@
   {#if !rec}
     <div class="card py-12 text-center text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</div>
   {:else}
-    {@const tier = formatTier(rec.security_tier, locale)}
-    {@const st = formatRecipientStatus(rec.status, locale)}
+    {const tier = $derived(formatTier(rec.security_tier, locale))}
+    {const st = $derived(formatRecipientStatus(rec.status, locale))}
 
     <div class="card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div class="flex items-center gap-4 min-w-0">
@@ -777,8 +777,8 @@
         </div>
       {:else}
         {#each items as item, idx}
-          {@const preview = itemPreviewLine(item)}
-          {@const lockedDisplay = item.is_client_encrypted ? !(isE2eePass && unlockedDek) : rec.security_tier === 'split_channel' && !tier2Unlocked}
+          {const preview = $derived(itemPreviewLine(item))}
+          {const lockedDisplay = $derived(item.is_client_encrypted ? !(isE2eePass && unlockedDek) : rec.security_tier === 'split_channel' && !tier2Unlocked)}
           <div class="card p-4 sm:p-5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
             <div class="flex items-start gap-3.5 min-w-0 flex-1">
               <span
@@ -863,7 +863,7 @@
 </div>
 
 <!-- Letter Composer Dialog -->
-<dialog bind:this={letterDialog} use:modalDialog class="dialog-editor" aria-labelledby="letter-dlg-title">
+<dialog bind:this={letterDialog} {@attach modalDialog()} class="dialog-editor" aria-labelledby="letter-dlg-title">
   <div class="flex items-start justify-between gap-3 mb-4">
     <h1 id="letter-dlg-title" class="text-xl font-bold">
       {editingLetterId ? t(locale, 'editLetter') : t(locale, 'newLetter')}
@@ -940,7 +940,7 @@
 </dialog>
 
 <!-- Note / Link Dialog -->
-<dialog bind:this={refDialog} use:modalDialog aria-labelledby="ref-dlg-title">
+<dialog bind:this={refDialog} {@attach modalDialog()} aria-labelledby="ref-dlg-title">
   <div class="flex items-start justify-between gap-3 mb-4">
     <h1 id="ref-dlg-title" class="text-xl font-bold">
       {editingRefId ? t(locale, 'editNote') : t(locale, 'newNote')}
@@ -991,7 +991,7 @@
 </dialog>
 
 <!-- Edit Recipient Dialog -->
-<dialog bind:this={editRecDialog} use:modalDialog aria-labelledby="edit-rec-title">
+<dialog bind:this={editRecDialog} {@attach modalDialog()} aria-labelledby="edit-rec-title">
   <div class="flex items-start justify-between gap-3 mb-4">
     <h1 id="edit-rec-title" class="text-xl font-bold">{t(locale, 'editRecipient')}</h1>
     <button
@@ -1091,7 +1091,7 @@
 </dialog>
 
 <!-- Delete Recipient Confirm Dialog -->
-<dialog bind:this={deleteRecDialog} use:modalDialog aria-labelledby="del-rec-title">
+<dialog bind:this={deleteRecDialog} {@attach modalDialog()} aria-labelledby="del-rec-title">
   <div class="flex items-start justify-between gap-3 mb-3">
     <h1 id="del-rec-title" class="text-xl font-bold">{t(locale, 'deleteRecipientTitle')}</h1>
     <button

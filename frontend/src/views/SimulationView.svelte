@@ -146,7 +146,7 @@
               <span>{t(locale, 'simStart')}</span>
             </button>
           {:else}
-            {@const st = formatSwitchState(sim.run?.state ?? 'ARMED', locale)}
+            {const st = $derived(formatSwitchState(sim.run?.state ?? 'ARMED', locale))}
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'switchStatus')}</span>
               <span class="pill pill-{st.tone}">{st.label}</span>
@@ -155,8 +155,8 @@
             <!-- Visual Stepper (grid on mobile, vertical timeline on xl) -->
             <ol class="grid grid-cols-2 sm:grid-cols-5 xl:grid-cols-1 gap-2">
               {#each steps as s, idx}
-                {@const done = idx < currentIdx || Boolean(sim.run?.completed_at)}
-                {@const current = idx === currentIdx && !sim.run?.completed_at}
+                {const done = $derived(idx < currentIdx || Boolean(sim.run?.completed_at))}
+                {const current = $derived(idx === currentIdx && !sim.run?.completed_at)}
                 <li
                   class="flex items-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold"
                   style="
@@ -198,7 +198,7 @@
           </div>
         {:else}
           {#each sim.messages as m}
-            {@const stageInfo = formatSwitchState(m.stage, locale)}
+            {const stageInfo = $derived(formatSwitchState(m.stage, locale))}
             <article class="card space-y-3">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <div class="space-y-1 min-w-0">

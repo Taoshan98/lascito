@@ -155,7 +155,7 @@
 
         <nav aria-label="Primary" class="space-y-1">
           {#each navItems as item}
-            {@const Icon = item.icon}
+            {const Icon = $derived(item.icon)}
             <button
               type="button"
               class="sidebar-link"
@@ -272,7 +272,7 @@
     <!-- Mobile/tablet fixed bottom tab navigation -->
     <nav aria-label="Mobile navigation" class="mobile-bottom-nav">
       {#each navItems as item}
-        {@const Icon = item.icon}
+        {const Icon = $derived(item.icon)}
         <button
           type="button"
           class="bottom-nav-item"

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { Attachment } from 'svelte/attachments';
   import {
     ChevronRight,
     Download,
@@ -231,12 +232,9 @@
     }
   }
 
-  function markdownAction(node: HTMLElement, text: string) {
-    void renderSafeMarkdown(node, text);
-    return {
-      update(next: string) {
-        void renderSafeMarkdown(node, next);
-      },
+  function renderMarkdown(text: string): Attachment<HTMLElement> {
+    return (node) => {
+      void renderSafeMarkdown(node, text);
     };
   }
 
@@ -449,7 +447,7 @@
         </button>
       </form>
     {:else}
-      {@const openingMessage = resolveIntro()}
+      {const openingMessage = $derived(resolveIntro())}
       {#if openingMessage}
         <div
           class="card p-5 sm:p-7 border-l-4"
@@ -477,12 +475,12 @@
 
       <div class="space-y-6">
         {#each data.items ?? [] as item}
-          {@const payload = resolvePayload(item)}
+          {const payload = $derived(resolvePayload(item))}
           <article class="card p-5 sm:p-8 space-y-4">
             <h2 class="text-xl sm:text-2xl font-bold">{resolveTitle(item)}</h2>
 
             {#if item.item_type === 'letter'}
-              <div class="prose-letter prose-editorial" use:markdownAction={String(payload.markdown ?? '')}></div>
+              <div class="prose-letter prose-editorial" {@attach renderMarkdown(String(payload.markdown ?? ''))}></div>
             {:else if item.item_type === 'external_ref'}
               {#if payload.notes}
                 <p class="whitespace-pre-line text-sm leading-relaxed">{String(payload.notes)}</p>
@@ -548,7 +546,7 @@
   {/if}
 </main>
 
-<dialog bind:this={lightboxDialog} use:modalDialog class="dialog-wide p-4 sm:p-5" aria-label={lightboxAlt || 'Media preview'}>
+<dialog bind:this={lightboxDialog} {@attach modalDialog()} class="dialog-wide p-4 sm:p-5" aria-label={lightboxAlt || 'Media preview'}>
   <div class="flex justify-end mb-2">
     <button
       type="button"

@@ -1,3 +1,5 @@
+import type { Attachment } from 'svelte/attachments';
+
 let supportsDisplayTransition: boolean | undefined;
 
 function canTransitionDisplay(): boolean {
@@ -41,45 +43,45 @@ export async function closeDialog(el: HTMLDialogElement | undefined): Promise<vo
 }
 
 /**
- * Svelte action adding `closedby="any"` light-dismiss (with Safari fallback)
+ * Svelte attachment adding `closedby="any"` light-dismiss (with Safari fallback)
  * and smooth animated `Esc` dismissal for native `<dialog>` modals.
  */
-export function modalDialog(node: HTMLDialogElement, opts?: { lightDismiss?: boolean }) {
-  const lightDismiss = opts?.lightDismiss !== false;
-  if (lightDismiss) {
-    node.setAttribute('closedby', 'any');
-  }
-
-  const onCancel = (event: Event) => {
-    if (!supportsTopLayerExit()) {
-      event.preventDefault();
-      void closeDialog(node);
+export function modalDialog(opts?: { lightDismiss?: boolean }): Attachment<HTMLDialogElement> {
+  return (node) => {
+    const lightDismiss = opts?.lightDismiss !== false;
+    if (lightDismiss) {
+      node.setAttribute('closedby', 'any');
     }
-  };
 
-  const onClick = (event: MouseEvent) => {
-    if (!lightDismiss || event.target !== node) return;
-    const rect = node.getBoundingClientRect();
-    const inside =
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width;
-    if (!inside) {
-      void closeDialog(node);
+    const onCancel = (event: Event) => {
+      if (!supportsTopLayerExit()) {
+        event.preventDefault();
+        void closeDialog(node);
+      }
+    };
+
+    const onClick = (event: MouseEvent) => {
+      if (!lightDismiss || event.target !== node) return;
+      const rect = node.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (!inside) {
+        void closeDialog(node);
+      }
+    };
+
+    node.addEventListener('cancel', onCancel);
+    const needsLightDismissFallback = typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype);
+    if (lightDismiss && needsLightDismissFallback) {
+      node.addEventListener('click', onClick);
     }
-  };
 
-  node.addEventListener('cancel', onCancel);
-  const needsLightDismissFallback = typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype);
-  if (lightDismiss && needsLightDismissFallback) {
-    node.addEventListener('click', onClick);
-  }
-
-  return {
-    destroy() {
+    return () => {
       node.removeEventListener('cancel', onCancel);
       node.removeEventListener('click', onClick);
-    },
+    };
   };
 }

@@ -460,7 +460,7 @@
 
   <div role="tablist" aria-label={t(locale, 'settingsTitle')} class="tablist">
     {#each tabs as tab, idx}
-      {@const Icon = tab.icon}
+      {const Icon = $derived(tab.icon)}
       <button
         type="button"
         role="tab"
@@ -874,6 +874,7 @@
         {#if audit.length === 0}
           <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'noActivity')}</p>
         {:else}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div tabindex="0" role="region" aria-label={t(locale, 'activityTitle')} class="table-wrapper">
             <table class="responsive-table">
               <thead>
@@ -907,7 +908,7 @@
 </div>
 
 <!-- 2FA Setup Dialog -->
-<dialog bind:this={totpDialog} use:modalDialog={{ lightDismiss: false }} aria-labelledby="totp-dlg-title">
+<dialog bind:this={totpDialog} {@attach modalDialog({ lightDismiss: false })} aria-labelledby="totp-dlg-title">
   <div class="flex items-start justify-between gap-3 mb-2">
     <h1 id="totp-dlg-title" class="text-xl font-bold">{t(locale, 'twoFactorTitle')}</h1>
     <button
@@ -981,7 +982,7 @@
 </dialog>
 
 <!-- Disable 2FA Dialog -->
-<dialog bind:this={disableDialog} use:modalDialog aria-labelledby="disable-totp-title">
+<dialog bind:this={disableDialog} {@attach modalDialog()} aria-labelledby="disable-totp-title">
   <div class="flex items-start justify-between gap-3 mb-3">
     <h1 id="disable-totp-title" class="text-xl font-bold">{t(locale, 'disable2faTitle')}</h1>
     <button
