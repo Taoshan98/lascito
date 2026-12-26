@@ -1,5 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    ChevronRight,
+    Download,
+    ExternalLink,
+    Feather,
+    Lock,
+    LockOpen,
+    X,
+  } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
+  import CopyButton from '../components/CopyButton.svelte';
+  import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, formatBytes } from '../lib/api';
   import {
     decryptItemField,
@@ -10,8 +22,9 @@
     type E2eePassphraseEnvelope,
     type E2eeXWingEnvelope,
   } from '../lib/crypto';
-  import { renderSafeMarkdown } from '../lib/sanitize';
+  import { closeDialog, modalDialog } from '../lib/dialog';
   import { applyHtmlLang, t, type Locale } from '../lib/i18n';
+  import { renderSafeMarkdown } from '../lib/sanitize';
 
   let { token }: { token: string } = $props();
 
@@ -45,6 +58,7 @@
   let error = $state('');
   let pin = $state('');
   let partA = $state('');
+  let hasHashPartA = $state(false);
   let partB = $state('');
   let passphrase = $state('');
   let xwingSeed = $state('');
@@ -53,11 +67,13 @@
   let decryptedMediaUrls = $state<Record<string, string>>({});
   let busy = $state(false);
   let lightboxUrl = $state('');
+  let lightboxAlt = $state('');
   let lightboxDialog: HTMLDialogElement | undefined = $state();
 
   async function loadInitial() {
     if (typeof window !== 'undefined' && window.location.hash.length > 1) {
       partA = window.location.hash.slice(1);
+      hasHashPartA = true;
     }
     try {
       data = await apiFetch<PortalResp>(`/portal/${token}`);
@@ -109,8 +125,8 @@
         }
         unlockedDek = unwrapDekWithXWingSeed(seed, data.recipient_id, env);
       }
-    } catch (err) {
-      error = data.locale === 'it' ? 'Chiave o passphrase non valida.' : 'Invalid key or passphrase.';
+    } catch {
+      error = t(data.locale, 'wrongKeyOrPhrase');
     } finally {
       busy = false;
     }
@@ -118,7 +134,7 @@
 
   function resolveTitle(item: PortalItem): string {
     if (!item.is_client_encrypted) return item.title;
-    if (!unlockedDek || !data) return '🔒';
+    if (!unlockedDek || !data) return t(data?.locale ?? 'it', 'protectedContent');
     return decryptItemField(unlockedDek, data.recipient_id, `${item.id}:title`, item.title);
   }
 
@@ -153,29 +169,35 @@
       ? decryptedMediaUrls[item.id] || ''
       : `/api/v1/portal/${token}/media/${item.id}`;
   }
-
-  async function copySecret(text: string) {
-    await navigator.clipboard.writeText(text);
-  }
 </script>
 
-<main class="max-w-3xl mx-auto px-4 py-10 space-y-6">
+<main class="max-w-3xl mx-auto px-4 py-8 sm:py-16 space-y-6 sm:space-y-8">
   {#if error}
-    <div role="alert" class="card text-sm" style="border-color: var(--danger); color: var(--danger)">{error}</div>
+    <AlertBanner kind="error" message={error} locale={data?.locale ?? 'it'} onDismiss={() => (error = '')} />
   {/if}
 
   {#if !data}
-    <p class="text-center" style="color: var(--ink-muted)">Loading…</p>
+    <div class="text-center py-20 space-y-3">
+      <div class="brand-mark mx-auto w-11 h-11 rounded-2xl">
+        <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
+      </div>
+      <p class="text-sm" style="color: var(--ink-muted)">Loading…</p>
+    </div>
   {:else}
     {#if data.preview}
-      <div class="card text-xs font-medium text-center" style="border-color: var(--warn); color: var(--warn)">
-        {data.simulation ? 'SIMULATION PREVIEW' : 'OWNER PREVIEW'} — {data.locale === 'it' ? 'Vista esatta del destinatario' : 'Exact recipient view'}
-      </div>
+      <AlertBanner
+        kind="warning"
+        locale={data.locale}
+        message={`${data.simulation ? t(data.locale, 'portalSimNotice') : t(data.locale, 'portalPreviewNotice')}`}
+      />
     {/if}
 
-    <header class="text-center space-y-2 py-4">
-      <h1 class="text-3xl font-bold tracking-tight">{t(data.locale, 'portalTitle')}</h1>
-      <p style="color: var(--ink-muted)">
+    <header class="text-center space-y-3 pt-2">
+      <div class="brand-mark mx-auto w-12 h-12 rounded-2xl">
+        <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
+      </div>
+      <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">{t(data.locale, 'portalTitle')}</h1>
+      <p class="text-base max-w-lg mx-auto leading-relaxed" style="color: var(--ink-muted)">
         {data.locale === 'it'
           ? `Caro/a ${data.recipient_name}, ${data.owner_name} ha preparato questa busta privata per te.`
           : `Dear ${data.recipient_name}, ${data.owner_name} prepared this private envelope for you.`}
@@ -183,117 +205,166 @@
     </header>
 
     {#if data.locked}
-      <form class="card max-w-md mx-auto space-y-4" onsubmit={unlockServerSide}>
+      <form class="card max-w-md mx-auto p-5 sm:p-7 space-y-5" onsubmit={unlockServerSide}>
+        <div class="flex items-center gap-2 text-sm font-medium" style="color: var(--ink-muted)">
+          <Lock size={16} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+          <span>
+            {data.reason === 'pin_required'
+              ? t(data.locale, 'enterPinPrompt')
+              : t(data.locale, 'enterSplitPrompt')}
+          </span>
+        </div>
+
         {#if data.reason === 'pin_required'}
           <div>
-            <label for="p-pin" class="block font-medium mb-1">PIN</label>
-            <input id="p-pin" type="password" required bind:value={pin} />
+            <label for="p-pin" class="field-label">PIN</label>
+            <PasswordInput id="p-pin" locale={data.locale} required bind:value={pin} />
           </div>
         {:else if data.reason === 'split_channel_required'}
           <div>
-            <label for="p-a" class="block font-medium mb-1">Half A (from link)</label>
-            <input id="p-a" type="text" required bind:value={partA} />
-          </div>
-          <div>
-            <label for="p-b" class="block font-medium mb-1">
-              Half B {data.key_envelope.part_b_hint ? `(${data.key_envelope.part_b_hint})` : ''}
+            <label for="p-b" class="field-label">
+              {t(data.locale, 'personalCodeLabel')}
             </label>
-            <input id="p-b" type="password" required bind:value={partB} />
+            <PasswordInput id="p-b" locale={data.locale} required bind:value={partB} />
+            {#if data.key_envelope.part_b_hint}
+              <span class="field-hint">{String(data.key_envelope.part_b_hint)}</span>
+            {/if}
           </div>
-        {/if}
-        <button type="submit" class="btn btn-primary w-full" disabled={busy}>
-          {data.locale === 'it' ? 'Apri la busta' : 'Open envelope'}
-        </button>
-      </form>
-    {:else if data.client_decrypt_required && !unlockedDek}
-      <form class="card max-w-md mx-auto space-y-4" onsubmit={unlockClientE2ee}>
-        <p class="text-sm" style="color: var(--ink-muted)">
-          🔒 {data.locale === 'it'
-            ? 'Decifrazione 100% locale nel tuo browser: la chiave non lascia mai questo dispositivo.'
-            : '100% local decryption in your browser: your key never leaves this device.'}
-        </p>
-        {#if data.security_tier === 'e2ee_passphrase'}
-          <div>
-            <label for="zk-pw" class="block font-medium mb-1">
-              Passphrase {data.key_envelope.passphrase_hint ? `(${data.key_envelope.passphrase_hint})` : ''}
-            </label>
-            <input id="zk-pw" type="password" required bind:value={passphrase} />
-          </div>
-        {:else}
-          <p class="text-xs font-semibold">🛡️ Post-Quantum Hybrid X-Wing (ML-KEM-768 + X25519)</p>
-          <div>
-            <label for="zk-seed" class="block font-medium mb-1">X-Wing Seed (base64url)</label>
-            <input id="zk-seed" type="password" bind:value={xwingSeed} placeholder="Leave blank if using encrypted backup below" />
-          </div>
-          {#if data.key_envelope.encrypted_seed_backup}
+
+          {#if hasHashPartA}
+            <details class="disclosure">
+              <summary>
+                <ChevronRight size={15} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
+                <span>{t(data.locale, 'linkCodeAuto')}</span>
+              </summary>
+              <div class="disclosure-body pt-3">
+                <label for="p-a" class="visually-hidden">{t(data.locale, 'linkCodeLabel')}</label>
+                <input id="p-a" type="text" required bind:value={partA} />
+              </div>
+            </details>
+          {:else}
             <div>
-              <label for="zk-bpw" class="block font-medium mb-1">{data.locale === 'it' ? 'Oppure passphrase del backup chiave' : 'Or key backup passphrase'}</label>
-              <input id="zk-bpw" type="password" bind:value={backupPass} />
+              <label for="p-a-req" class="field-label">{t(data.locale, 'linkCodeLabel')}</label>
+              <input id="p-a-req" type="text" required bind:value={partA} />
             </div>
           {/if}
         {/if}
+
         <button type="submit" class="btn btn-primary w-full" disabled={busy}>
-          {busy ? t(data.locale, 'loading') : data.locale === 'it' ? 'Decifra in locale' : 'Decrypt locally'}
+          <LockOpen size={17} strokeWidth={1.9} aria-hidden="true" />
+          <span>{t(data.locale, 'openEnvelope')}</span>
+        </button>
+      </form>
+    {:else if data.client_decrypt_required && !unlockedDek}
+      <form class="card max-w-md mx-auto p-5 sm:p-7 space-y-5" onsubmit={unlockClientE2ee}>
+        <div class="flex items-start gap-2.5 text-sm" style="color: var(--ink-muted)">
+          <Lock size={16} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
+          <span>
+            {data.security_tier === 'e2ee_passphrase'
+              ? t(data.locale, 'enterPhrasePrompt')
+              : t(data.locale, 'enterPersonalKeyPrompt')}
+          </span>
+        </div>
+
+        {#if data.security_tier === 'e2ee_passphrase'}
+          <div>
+            <label for="zk-pw" class="field-label">{t(data.locale, 'secretPhrase')}</label>
+            <PasswordInput id="zk-pw" locale={data.locale} required bind:value={passphrase} />
+            {#if data.key_envelope.passphrase_hint}
+              <span class="field-hint">{String(data.key_envelope.passphrase_hint)}</span>
+            {/if}
+          </div>
+        {:else}
+          <div>
+            <label for="zk-seed" class="field-label">{t(data.locale, 'personalKeyLabel')}</label>
+            <PasswordInput
+              id="zk-seed"
+              locale={data.locale}
+              bind:value={xwingSeed}
+              placeholder={data.key_envelope.encrypted_seed_backup ? t(data.locale, 'optional') : undefined}
+            />
+          </div>
+          {#if data.key_envelope.encrypted_seed_backup}
+            <div>
+              <label for="zk-bpw" class="field-label">{t(data.locale, 'backupPhraseAlt')}</label>
+              <PasswordInput id="zk-bpw" locale={data.locale} bind:value={backupPass} />
+            </div>
+          {/if}
+        {/if}
+
+        <button type="submit" class="btn btn-primary w-full" disabled={busy}>
+          {busy ? t(data.locale, 'loading') : t(data.locale, 'openEnvelope')}
         </button>
       </form>
     {:else}
       {#if !data.client_decrypt_required}
         <div class="flex justify-end">
-          <a href="/api/v1/portal/{token}/download.zip" class="btn btn-secondary">
-            ↓ {t(data.locale, 'portalDownloadZip')}
+          <a href="/api/v1/portal/{token}/download.zip" class="btn btn-secondary btn-sm">
+            <Download size={16} strokeWidth={1.9} aria-hidden="true" />
+            <span>{t(data.locale, 'portalDownloadZip')}</span>
           </a>
         </div>
       {/if}
 
-      <div class="space-y-5">
+      <div class="space-y-6">
         {#each data.items ?? [] as item}
           {@const payload = resolvePayload(item)}
-          <article class="card space-y-3">
-            <h2 class="text-xl font-bold">{resolveTitle(item)}</h2>
+          <article class="card p-5 sm:p-8 space-y-4">
+            <h2 class="text-xl sm:text-2xl font-bold">{resolveTitle(item)}</h2>
 
             {#if item.item_type === 'letter'}
-              <div class="prose-letter" use:markdownAction={String(payload.markdown ?? '')}></div>
+              <div class="prose-letter prose-editorial" use:markdownAction={String(payload.markdown ?? '')}></div>
             {:else if item.item_type === 'external_ref'}
               {#if payload.notes}
-                <p class="whitespace-pre-line text-sm">{String(payload.notes)}</p>
+                <p class="whitespace-pre-line text-sm leading-relaxed">{String(payload.notes)}</p>
               {/if}
               {#if payload.url}
-                <a href={String(payload.url)} target="_blank" rel="noopener noreferrer" class="underline text-sm break-all" style="color: var(--accent)">
-                  {String(payload.url)} ↗
-                </a>
+                <div>
+                  <a
+                    href={String(payload.url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center gap-1.5 underline text-sm break-all"
+                    style="color: var(--accent)"
+                  >
+                    <span>{String(payload.url)}</span>
+                    <ExternalLink size={14} strokeWidth={1.9} class="shrink-0" aria-hidden="true" />
+                  </a>
+                </div>
               {/if}
               {#if payload.secret}
-                <div class="flex items-center justify-between gap-2 p-3 rounded-lg font-mono text-sm" style="background: var(--card-muted)">
-                  <span class="break-all">{String(payload.secret)}</span>
-                  <button type="button" class="btn btn-secondary shrink-0" onclick={() => copySecret(String(payload.secret))}>
-                    {t(data!.locale, 'copy')}
-                  </button>
+                <div class="card-muted flex items-center justify-between gap-3">
+                  <span class="font-mono text-sm break-all select-all">{String(payload.secret)}</span>
+                  <CopyButton text={String(payload.secret)} locale={data.locale} />
                 </div>
               {/if}
             {:else if item.item_type === 'managed_media'}
               {#if item.is_client_encrypted && !decryptedMediaUrls[item.id]}
                 <button type="button" class="btn btn-secondary" onclick={() => decryptMediaBlob(item)}>
-                  🔓 {data.locale === 'it' ? 'Decifra e apri file' : 'Decrypt & open file'} ({formatBytes(item.plaintext_size)})
+                  <LockOpen size={16} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{t(data.locale, 'decryptAndOpen')} ({formatBytes(item.plaintext_size)})</span>
                 </button>
               {:else if item.content_type?.startsWith('image/')}
                 <button
                   type="button"
-                  class="block w-full cursor-pointer"
+                  class="block w-full cursor-pointer bg-transparent border-0 p-0 rounded-2xl overflow-hidden"
                   onclick={() => {
                     lightboxUrl = mediaUrl(item);
+                    lightboxAlt = resolveTitle(item);
                     lightboxDialog?.showModal();
                   }}
                 >
-                  <img src={mediaUrl(item)} alt={resolveTitle(item)} class="rounded-lg max-h-96 mx-auto" />
+                  <img src={mediaUrl(item)} alt={resolveTitle(item)} class="rounded-2xl max-h-[28rem] mx-auto" />
                 </button>
               {:else if item.content_type?.startsWith('video/')}
                 <!-- svelte-ignore a11y_media_has_caption -->
-                <video controls preload="metadata" src={mediaUrl(item)} class="w-full rounded-lg"></video>
+                <video controls preload="metadata" src={mediaUrl(item)} class="w-full rounded-2xl"></video>
               {:else if item.content_type?.startsWith('audio/')}
                 <audio controls src={mediaUrl(item)} class="w-full"></audio>
               {:else}
                 <a href={mediaUrl(item)} download={resolveTitle(item)} class="btn btn-secondary">
-                  ↓ Download ({formatBytes(item.plaintext_size)})
+                  <Download size={16} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{t(data.locale, 'downloadFile')} ({formatBytes(item.plaintext_size)})</span>
                 </a>
               {/if}
             {/if}
@@ -301,14 +372,25 @@
         {/each}
       </div>
     {/if}
+
+    <footer class="pt-6 text-center text-xs" style="color: var(--ink-muted)">
+      {t(data.locale, 'brand')}
+    </footer>
   {/if}
 </main>
 
-<dialog bind:this={lightboxDialog} aria-label="Media preview">
-  {#if lightboxUrl}
-    <img src={lightboxUrl} alt="" class="w-full rounded-lg" />
-  {/if}
-  <div class="flex justify-end mt-3">
-    <button type="button" class="btn btn-secondary" onclick={() => lightboxDialog?.close()}>Close</button>
+<dialog bind:this={lightboxDialog} use:modalDialog class="dialog-wide p-4 sm:p-5" aria-label={lightboxAlt || 'Media preview'}>
+  <div class="flex justify-end mb-2">
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon"
+      aria-label={t(data?.locale ?? 'it', 'close')}
+      onclick={() => closeDialog(lightboxDialog)}
+    >
+      <X size={20} strokeWidth={2} aria-hidden="true" />
+    </button>
   </div>
+  {#if lightboxUrl}
+    <img src={lightboxUrl} alt={lightboxAlt} class="w-full rounded-xl max-h-[75dvh] object-contain mx-auto" />
+  {/if}
 </dialog>

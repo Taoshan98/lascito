@@ -1,8 +1,24 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    ChevronRight,
+    Clock,
+    KeyRound,
+    Layers,
+    Mail,
+    Plus,
+    Shield,
+    Users,
+    X,
+  } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
+  import CopyButton from '../components/CopyButton.svelte';
+  import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch } from '../lib/api';
   import { randomBytes, wrapDekWithPassphrase } from '../lib/crypto';
+  import { closeDialog, modalDialog } from '../lib/dialog';
   import { t, type Locale } from '../lib/i18n';
+  import { formatRecipientStatus, formatTier, initials } from '../lib/labels';
 
   let { locale, navigate }: { locale: Locale; navigate: (p: string) => void } = $props();
 
@@ -21,6 +37,7 @@
 
   let rows = $state<RecipientRow[]>([]);
   let error = $state('');
+  let createError = $state('');
   let createDialog: HTMLDialogElement | undefined = $state();
   let splitDialog: HTMLDialogElement | undefined = $state();
 
@@ -38,6 +55,10 @@
   let issuedSplitA = $state('');
   let issuedSplitB = $state('');
 
+  $effect(() => {
+    newLocale = locale;
+  });
+
   async function load() {
     try {
       const res = await apiFetch<{ recipients: RecipientRow[] }>('/recipients');
@@ -49,10 +70,15 @@
 
   onMount(load);
 
+  function openCreate() {
+    createError = '';
+    createDialog?.showModal();
+  }
+
   async function handleCreate(e: SubmitEvent) {
     e.preventDefault();
     busy = true;
-    error = '';
+    createError = '';
     try {
       const id = crypto.randomUUID();
       let key_envelope: unknown = undefined;
@@ -74,9 +100,10 @@
           key_envelope,
         }),
       });
-      createDialog?.close();
+      await closeDialog(createDialog);
       newName = '';
       newEmail = '';
+      newDelay = 0;
       newPin = '';
       newPartBHint = '';
       newPassphrase = '';
@@ -91,64 +118,108 @@
         navigate(`/recipients/${res.id}`);
       }
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      createError = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
     }
   }
 
-  function tierLabel(tier: string): string {
-    switch (tier) {
-      case 'silent_link': return 'Tier 1 · Discreto';
-      case 'split_channel': return 'Tier 2 · Doppio Canale';
-      case 'e2ee_passphrase': return 'Tier 3a · E2EE Passphrase';
-      case 'e2ee_invite_xwing': return 'Tier 3b · PQ X-Wing';
-      default: return tier;
-    }
+  let tierOptions = $derived([
+    {
+      val: 'silent_link',
+      icon: Shield,
+      recommended: true,
+      ...formatTier('silent_link', locale),
+    },
+    {
+      val: 'e2ee_passphrase',
+      icon: KeyRound,
+      recommended: false,
+      ...formatTier('e2ee_passphrase', locale),
+    },
+    {
+      val: 'split_channel',
+      icon: Layers,
+      recommended: false,
+      ...formatTier('split_channel', locale),
+    },
+    {
+      val: 'e2ee_invite_xwing',
+      icon: Mail,
+      recommended: false,
+      ...formatTier('e2ee_invite_xwing', locale),
+    },
+  ]);
+
+  function itemsLabel(count: number): string {
+    return `${count} ${count === 1 ? t(locale, 'itemsCountOne') : t(locale, 'itemsCountMany')}`;
+  }
+
+  function delayLabel(days: number): string {
+    const unit = locale === 'it' ? (days === 1 ? 'giorno' : 'giorni') : (days === 1 ? 'day' : 'days');
+    return `+${days} ${unit}`;
   }
 </script>
 
-<div class="space-y-5">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <h1 class="text-2xl font-bold tracking-tight">{t(locale, 'recipientsTitle')}</h1>
-    <button type="button" class="btn btn-primary" onclick={() => createDialog?.showModal()}>
-      + {t(locale, 'newRecipient')}
+<div class="space-y-6">
+  <div class="page-header">
+    <div class="space-y-1">
+      <h1 class="page-title">{t(locale, 'recipientsTitle')}</h1>
+      <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'recipientsSubtitle')}</p>
+    </div>
+    <button type="button" class="btn btn-primary w-full sm:w-auto" onclick={openCreate}>
+      <Plus size={18} strokeWidth={2} aria-hidden="true" />
+      <span>{t(locale, 'newRecipient')}</span>
     </button>
   </div>
 
   {#if error}
-    <div role="alert" class="card text-sm" style="border-color: var(--danger); color: var(--danger)">{error}</div>
+    <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
   {/if}
 
   {#if rows.length === 0}
-    <div class="card text-center py-10 space-y-2">
-      <p class="font-medium">{locale === 'it' ? 'Nessun destinatario ancora.' : 'No recipients yet.'}</p>
-      <p class="text-sm" style="color: var(--ink-muted)">
-        {locale === 'it'
-          ? 'Aggiungi la prima persona per preparare la sua busta digitale.'
-          : 'Add your first recipient to prepare their digital envelope.'}
-      </p>
+    <div class="card empty-state">
+      <div
+        class="inline-flex h-14 w-14 items-center justify-center rounded-2xl mb-1"
+        style="background-color: var(--accent-soft); color: var(--accent)"
+        aria-hidden="true"
+      >
+        <Users size={26} strokeWidth={1.7} />
+      </div>
+      <h2 class="text-lg font-bold">{t(locale, 'noRecipientsTitle')}</h2>
+      <p class="text-sm max-w-sm" style="color: var(--ink-muted)">{t(locale, 'noRecipientsDesc')}</p>
+      <button type="button" class="btn btn-primary mt-2" onclick={openCreate}>
+        <Plus size={18} strokeWidth={2} aria-hidden="true" />
+        <span>{t(locale, 'addFirstRecipient')}</span>
+      </button>
     </div>
   {:else}
-    <div class="grid gap-4 md:grid-cols-2">
+    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
       {#each rows as r}
-        <button type="button" class="card text-left hover:opacity-95 cursor-pointer space-y-2" onclick={() => navigate(`/recipients/${r.id}`)}>
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <h2 class="font-bold text-lg">{r.name}</h2>
-              <p class="text-sm" style="color: var(--ink-muted)">{r.email}</p>
+        {@const tier = formatTier(r.security_tier, locale)}
+        {@const st = formatRecipientStatus(r.status, locale)}
+        <button type="button" class="card-interactive text-left space-y-4 w-full" onclick={() => navigate(`/recipients/${r.id}`)}>
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-3.5 min-w-0">
+              <span class="avatar" aria-hidden="true">{initials(r.name)}</span>
+              <div class="min-w-0">
+                <h2 class="font-bold text-base truncate">{r.name}</h2>
+                <p class="text-sm truncate" style="color: var(--ink-muted)">{r.email}</p>
+              </div>
             </div>
-            <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold border" style="border-color: var(--border)">
-              {r.locale.toUpperCase()}
-            </span>
+            <span class="pill pill-neutral shrink-0">{r.locale.toUpperCase()}</span>
           </div>
-          <div class="flex flex-wrap gap-2 text-xs pt-1">
-            <span class="rounded-md px-2 py-1 font-medium" style="background: var(--card-muted)">{tierLabel(r.security_tier)}</span>
-            <span class="rounded-md px-2 py-1" style="background: var(--card-muted)">{r.item_count} {locale === 'it' ? 'elementi' : 'items'}</span>
-            <span class="rounded-md px-2 py-1" style="background: var(--card-muted)">+{r.delivery_delay_days}g</span>
-            <span class="rounded-md px-2 py-1 font-medium" style="color: {r.status === 'active' ? 'var(--safe)' : 'var(--warn)'}; background: var(--card-muted)">
-              {r.status}
-            </span>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="pill pill-accent">{tier.name}</span>
+            <span class="pill pill-neutral tabular-nums">{itemsLabel(r.item_count)}</span>
+            {#if r.delivery_delay_days > 0}
+              <span class="pill pill-neutral tabular-nums">
+                <Clock size={12} strokeWidth={2} aria-hidden="true" />
+                <span>{delayLabel(r.delivery_delay_days)}</span>
+              </span>
+            {/if}
+            <span class="pill pill-{st.tone}">{st.label}</span>
           </div>
         </button>
       {/each}
@@ -156,102 +227,148 @@
   {/if}
 </div>
 
-<dialog bind:this={createDialog} aria-labelledby="new-rec-title">
-  <h1 id="new-rec-title" class="text-xl font-bold mb-4">{t(locale, 'newRecipient')}</h1>
-  <form class="space-y-4" onsubmit={handleCreate}>
-    <div class="grid gap-3 sm:grid-cols-2">
+<dialog bind:this={createDialog} use:modalDialog class="dialog-wide" aria-labelledby="new-rec-title">
+  <div class="flex items-start justify-between gap-3 mb-5">
+    <h1 id="new-rec-title" class="text-xl font-bold">{t(locale, 'newRecipient')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(createDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  {#if createError}
+    <div class="mb-4">
+      <AlertBanner kind="error" message={createError} {locale} onDismiss={() => (createError = '')} />
+    </div>
+  {/if}
+
+  <form class="space-y-5" onsubmit={handleCreate}>
+    <div class="grid gap-4 sm:grid-cols-2">
       <div>
-        <label for="nr-name" class="block font-medium mb-1">{t(locale, 'recipientName')}</label>
+        <label for="nr-name" class="field-label">{t(locale, 'recipientName')}</label>
         <input id="nr-name" type="text" required bind:value={newName} />
       </div>
       <div>
-        <label for="nr-email" class="block font-medium mb-1">Email</label>
-        <input id="nr-email" type="email" required bind:value={newEmail} />
+        <label for="nr-email" class="field-label">{t(locale, 'recipientEmail')}</label>
+        <input id="nr-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={newEmail} />
       </div>
     </div>
 
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div class="grid gap-4 sm:grid-cols-2">
       <div>
-        <label for="nr-locale" class="block font-medium mb-1">{t(locale, 'language')}</label>
+        <label for="nr-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
         <select id="nr-locale" bind:value={newLocale}>
           <option value="it">Italiano</option>
           <option value="en">English</option>
         </select>
       </div>
       <div>
-        <label for="nr-delay" class="block font-medium mb-1">{t(locale, 'deliveryDelay')}</label>
+        <label for="nr-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
         <input id="nr-delay" type="number" min="0" max="365" bind:value={newDelay} />
+        <span class="field-hint">{t(locale, 'deliveryDelayHint')}</span>
       </div>
     </div>
 
-    <fieldset class="space-y-2">
-      <legend class="font-medium mb-1">{t(locale, 'securityTier')}</legend>
-      {#each [
-        { val: 'silent_link', title: t(locale, 'tier1Name'), desc: t(locale, 'tier1Desc') },
-        { val: 'split_channel', title: t(locale, 'tier2Name'), desc: t(locale, 'tier2Desc') },
-        { val: 'e2ee_passphrase', title: t(locale, 'tier3aName'), desc: t(locale, 'tier3aDesc') },
-        { val: 'e2ee_invite_xwing', title: t(locale, 'tier3bName'), desc: t(locale, 'tier3bDesc') },
-      ] as opt}
-        <label class="flex items-start gap-3 p-3 rounded-lg border cursor-pointer" style="border-color: {newTier === opt.val ? 'var(--accent)' : 'var(--border)'}">
-          <input type="radio" name="tier" value={opt.val} bind:group={newTier} class="mt-1" />
-          <span>
-            <strong class="block text-sm">{opt.title}</strong>
-            <span class="block text-xs" style="color: var(--ink-muted)">{opt.desc}</span>
-          </span>
-        </label>
-      {/each}
+    <fieldset class="space-y-2.5 border-0 p-0 m-0">
+      <legend class="field-label mb-2">{t(locale, 'protectionLevel')}</legend>
+      <div class="grid gap-2.5 sm:grid-cols-2">
+        {#each tierOptions as opt}
+          {@const Icon = opt.icon}
+          {@const selected = newTier === opt.val}
+          <label
+            class="flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-colors"
+            style="border-color: {selected ? 'var(--accent)' : 'var(--border)'}; background-color: {selected ? 'var(--accent-soft)' : 'var(--surface-elevated)'}"
+          >
+            <input type="radio" name="tier" value={opt.val} bind:group={newTier} class="mt-0.5" />
+            <span class="space-y-1 min-w-0">
+              <span class="flex flex-wrap items-center gap-1.5">
+                <Icon size={15} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+                <strong class="text-sm">{opt.name}</strong>
+                {#if opt.recommended}
+                  <span class="pill pill-safe py-0 px-2 text-[0.7rem]">{t(locale, 'recommended')}</span>
+                {/if}
+              </span>
+              <span class="block text-xs leading-relaxed" style="color: var(--ink-muted)">{opt.shortDesc}</span>
+            </span>
+          </label>
+        {/each}
+      </div>
     </fieldset>
 
     {#if newTier === 'silent_link'}
       <div>
-        <label for="nr-pin" class="block font-medium mb-1">{t(locale, 'softPin')}</label>
-        <input id="nr-pin" type="text" placeholder="es. 1995" bind:value={newPin} />
+        <label for="nr-pin" class="field-label">{t(locale, 'softPin')}</label>
+        <input id="nr-pin" type="text" inputmode="numeric" placeholder="es. 1995" bind:value={newPin} />
+        <span class="field-hint">{t(locale, 'softPinHint')}</span>
       </div>
     {:else if newTier === 'split_channel'}
       <div>
-        <label for="nr-hint" class="block font-medium mb-1">{t(locale, 'partBHint')}</label>
-        <input id="nr-hint" type="text" placeholder="es. Biglietto nel portafoglio / Telegram" bind:value={newPartBHint} />
+        <label for="nr-hint" class="field-label">{t(locale, 'partBHint')}</label>
+        <input id="nr-hint" type="text" placeholder={t(locale, 'partBHintPlaceholder')} bind:value={newPartBHint} />
       </div>
     {:else if newTier === 'e2ee_passphrase'}
-      <div>
-        <label for="nr-pass" class="block font-medium mb-1">{t(locale, 'passphrase')}</label>
-        <input id="nr-pass" type="password" minlength="8" required bind:value={newPassphrase} />
-      </div>
-      <div>
-        <label for="nr-phint" class="block font-medium mb-1">{t(locale, 'passphraseHint')}</label>
-        <input id="nr-phint" type="text" bind:value={newPassHint} />
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label for="nr-pass" class="field-label">{t(locale, 'secretPhrase')}</label>
+          <PasswordInput
+            id="nr-pass"
+            minlength={8}
+            required
+            ariaDescribedby="nr-pass-hint"
+            {locale}
+            bind:value={newPassphrase}
+          />
+          <span id="nr-pass-hint" class="field-hint">{t(locale, 'secretPhraseMin')}</span>
+        </div>
+        <div>
+          <label for="nr-phint" class="field-label">{t(locale, 'secretPhraseHint')}</label>
+          <input id="nr-phint" type="text" bind:value={newPassHint} />
+        </div>
       </div>
     {/if}
 
-    <div class="flex justify-end gap-2 pt-2">
-      <button type="button" class="btn btn-secondary" onclick={() => createDialog?.close()}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-primary" disabled={busy}>
-        {busy ? t(locale, 'loading') : t(locale, 'save')}
+    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(createDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
+        {busy ? t(locale, 'saving') : t(locale, 'save')}
       </button>
     </div>
   </form>
 </dialog>
 
-<dialog bind:this={splitDialog} aria-labelledby="split-title">
-  <h1 id="split-title" class="text-xl font-bold mb-2">
-    {locale === 'it' ? 'Salva subito la Metà B (non verrà mostrata di nuovo)' : 'Save Half B now (it will never be shown again)'}
-  </h1>
-  <p class="text-sm mb-3" style="color: var(--ink-muted)">
-    {locale === 'it'
-      ? 'Il server conserva cifrata solo la Metà A per inserirla nel #frammento del link email. Custodisci la Metà B sul secondo canale scelto.'
-      : 'The server only stores Half A encrypted for the email link #fragment. Keep Half B on your chosen secondary channel.'}
-  </p>
-  <div class="space-y-3 text-xs font-mono">
-    <div class="p-3 rounded-lg break-all" style="background: var(--card-muted)">
-      <div class="font-sans font-semibold mb-1">Half A (email #fragment):</div>
-      {issuedSplitA}
+<dialog bind:this={splitDialog} use:modalDialog={{ lightDismiss: false }} aria-labelledby="split-title">
+  <div class="space-y-4">
+    <h1 id="split-title" class="text-xl font-bold">{t(locale, 'saveCodeTitle')}</h1>
+    <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'saveCodeDesc')}</p>
+
+    <div class="card-muted space-y-2.5" style="border-color: color-mix(in oklab, var(--warn) 45%, transparent); background-color: var(--warn-soft)">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-xs font-semibold" style="color: var(--warn)">{t(locale, 'personalCodeLabel')}</span>
+        <CopyButton text={issuedSplitB} {locale} />
+      </div>
+      <div class="font-mono text-xs break-all select-all">{issuedSplitB}</div>
     </div>
-    <div class="p-3 rounded-lg break-all border" style="background: var(--card-muted); border-color: var(--warn)">
-      <div class="font-sans font-semibold mb-1" style="color: var(--warn)">Half B (second channel — COPY NOW):</div>
-      {issuedSplitB}
+
+    <details class="disclosure">
+      <summary>
+        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
+        <span>{t(locale, 'advancedLinkCode')}</span>
+      </summary>
+      <div class="disclosure-body pt-3 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'linkCodeLabel')}</span>
+          <CopyButton text={issuedSplitA} {locale} />
+        </div>
+        <div class="font-mono text-xs break-all select-all p-2.5 rounded-lg" style="background-color: var(--card-muted)">{issuedSplitA}</div>
+      </div>
+    </details>
+
+    <div class="flex justify-end pt-2">
+      <button type="button" class="btn btn-primary" onclick={() => closeDialog(splitDialog)}>{t(locale, 'close')}</button>
     </div>
-  </div>
-  <div class="flex justify-end mt-4">
-    <button type="button" class="btn btn-primary" onclick={() => { splitDialog?.close(); }}>{t(locale, 'close')}</button>
   </div>
 </dialog>

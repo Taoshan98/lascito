@@ -1,17 +1,25 @@
 <script lang="ts">
+  import { Feather } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
+  import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
   import { t, type Locale } from '../lib/i18n';
 
   let {
     locale,
     totpRequired = false,
+    onLocaleChange,
     onLogin,
-  }: { locale: Locale; totpRequired: boolean; onLogin: () => void } = $props();
+  }: {
+    locale: Locale;
+    totpRequired: boolean;
+    onLocaleChange: (next: Locale) => void;
+    onLogin: () => void;
+  } = $props();
 
   let username = $state('');
   let password = $state('');
   let totpCode = $state('');
-  let showPw = $state(false);
   let error = $state('');
   let busy = $state(false);
 
@@ -38,67 +46,82 @@
   }
 </script>
 
-<main class="max-w-md mx-auto px-4 py-14">
-  <div class="card space-y-5">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight">{t(locale, 'loginTitle')}</h1>
-      <p class="text-sm mt-1" style="color: var(--ink-muted)">{t(locale, 'tagline')}</p>
+<main class="min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
+  <div class="w-full max-w-md space-y-6">
+    <div class="flex items-center justify-between">
+      <div class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
+        <span class="brand-mark">
+          <Feather size={18} strokeWidth={1.9} aria-hidden="true" />
+        </span>
+        <span>{t(locale, 'brand')}</span>
+      </div>
+      <div class="seg-toggle" role="group" aria-label={t(locale, 'language')}>
+        <button type="button" class="seg-btn" aria-pressed={locale === 'it'} onclick={() => onLocaleChange('it')}>IT</button>
+        <button type="button" class="seg-btn" aria-pressed={locale === 'en'} onclick={() => onLocaleChange('en')}>EN</button>
+      </div>
     </div>
 
-    {#if error}
-      <div role="alert" class="rounded-lg border px-4 py-3 text-sm" style="border-color: var(--danger); color: var(--danger)">
-        {error}
-      </div>
-    {/if}
-
-    <form class="space-y-4" onsubmit={handleSubmit}>
-      <div>
-        <label for="login-user" class="block font-medium mb-1">{t(locale, 'username')}</label>
-        <input id="login-user" name="username" type="text" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" required bind:value={username} />
+    <div class="card p-5 sm:p-8 space-y-6">
+      <div class="space-y-1.5">
+        <h1 class="text-2xl font-bold">{t(locale, 'loginTitle')}</h1>
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'tagline')}</p>
       </div>
 
-      <div>
-        <label for="login-pw" class="block font-medium mb-1">{t(locale, 'password')}</label>
-        <div class="flex gap-2">
-          <input
-            id="login-pw"
-            name="password"
-            type={showPw ? 'text' : 'password'}
-            autocomplete="current-password"
-            required
-            bind:value={password}
-          />
-          <button
-            type="button"
-            class="btn btn-secondary shrink-0"
-            aria-pressed={showPw}
-            onclick={() => (showPw = !showPw)}
-          >
-            {showPw ? (locale === 'it' ? 'Nascondi' : 'Hide') : (locale === 'it' ? 'Mostra' : 'Show')}
-          </button>
-        </div>
-      </div>
-
-      {#if totpRequired}
-        <div>
-          <label for="login-totp" class="block font-medium mb-1">{t(locale, 'totpCode')}</label>
-          <input
-            id="login-totp"
-            name="totp_code"
-            type="text"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            pattern="\d{6}"
-            maxlength="6"
-            required
-            bind:value={totpCode}
-          />
-        </div>
+      {#if error}
+        <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
       {/if}
 
-      <button type="submit" class="btn btn-primary w-full" disabled={busy}>
-        {busy ? t(locale, 'loading') : t(locale, 'loginBtn')}
-      </button>
-    </form>
+      <form class="space-y-4" onsubmit={handleSubmit}>
+        <div>
+          <label for="login-user" class="field-label">{t(locale, 'username')}</label>
+          <input
+            id="login-user"
+            name="username"
+            type="text"
+            autocomplete="username"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+            bind:value={username}
+          />
+        </div>
+
+        <div>
+          <label for="login-pw" class="field-label">{t(locale, 'password')}</label>
+          <PasswordInput
+            id="login-pw"
+            name="password"
+            autocomplete="current-password"
+            required
+            {locale}
+            bind:value={password}
+          />
+        </div>
+
+        {#if totpRequired}
+          <div>
+            <label for="login-totp" class="field-label">{t(locale, 'totpCode')}</label>
+            <input
+              id="login-totp"
+              name="totp_code"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              pattern="\d{6}"
+              maxlength="6"
+              placeholder="000000"
+              class="tabular-nums tracking-widest text-center text-lg"
+              required
+              bind:value={totpCode}
+            />
+          </div>
+        {/if}
+
+        <button type="submit" class="btn btn-primary w-full mt-2" disabled={busy}>
+          {busy ? t(locale, 'loading') : t(locale, 'loginBtn')}
+        </button>
+      </form>
+    </div>
   </div>
 </main>

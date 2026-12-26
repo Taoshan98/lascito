@@ -1,8 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { CircleCheck, Feather } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
+  import CopyButton from '../components/CopyButton.svelte';
+  import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch } from '../lib/api';
   import { generateXWingIdentity, sealXWingSeedBackup } from '../lib/crypto';
-  import { applyHtmlLang, type Locale } from '../lib/i18n';
+  import { applyHtmlLang, t, type Locale } from '../lib/i18n';
 
   let { token }: { token: string } = $props();
 
@@ -46,37 +50,51 @@
   }
 </script>
 
-<main class="max-w-lg mx-auto px-4 py-12">
-  <div class="card space-y-5">
-    <h1 class="text-2xl font-bold">🛡️ Post-Quantum X-Wing Invite</h1>
+<main class="min-h-dvh flex items-center justify-center px-4 py-8 sm:py-14">
+  <div class="w-full max-w-lg card p-5 sm:p-9 space-y-6">
+    <div class="flex items-center gap-3">
+      <div class="brand-mark w-11 h-11 rounded-2xl">
+        <Feather size={20} strokeWidth={1.8} aria-hidden="true" />
+      </div>
+      <h1 class="text-2xl font-bold">{t(info?.locale ?? 'it', 'inviteTitle')}</h1>
+    </div>
+
     {#if error}
-      <div role="alert" class="text-sm" style="color: var(--danger)">{error}</div>
+      <AlertBanner kind="error" message={error} locale={info?.locale ?? 'it'} />
     {:else if done}
-      <p class="text-sm font-medium" style="color: var(--safe)">
-        {info?.locale === 'en'
-          ? 'Your Post-Quantum keypair was created locally and your public key has been sent. Save the private seed below offline:'
-          : 'La tua coppia di chiavi Post-Quantum è stata generata nel browser e la chiave pubblica inviata. Conserva offline questo seed privato:'}
-      </p>
-      <div class="p-3 rounded-lg font-mono text-xs break-all" style="background: var(--card-muted)">{generatedSeed}</div>
+      {@const loc = info?.locale ?? 'it'}
+      <div class="space-y-4">
+        <div class="flex items-center gap-2 font-semibold" style="color: var(--safe)">
+          <CircleCheck size={20} strokeWidth={2} aria-hidden="true" />
+          <span>{t(loc, 'inviteDoneTitle')}</span>
+        </div>
+        <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(loc, 'inviteDoneDesc')}</p>
+        <div class="card-muted space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(loc, 'personalKeyLabel')}</span>
+            <CopyButton text={generatedSeed} locale={loc} />
+          </div>
+          <div class="font-mono text-xs break-all select-all">{generatedSeed}</div>
+        </div>
+      </div>
     {:else if !info}
-      <p style="color: var(--ink-muted)">Loading…</p>
+      <p class="text-sm" style="color: var(--ink-muted)">Loading…</p>
     {:else if !info.valid}
-      <p style="color: var(--danger)">Invite expired or already used.</p>
+      <AlertBanner kind="error" message={t(info.locale, 'inviteInvalid')} locale={info.locale} />
     {:else}
-      <p class="text-sm" style="color: var(--ink-muted)">
+      <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">
         {info.locale === 'en'
-          ? `Hello ${info.recipient_name}, ${info.owner_name} invited you to set up a Post-Quantum Zero-Knowledge envelope (ML-KEM-768 + X25519).`
-          : `Ciao ${info.recipient_name}, ${info.owner_name} ti ha invitato a configurare una busta Zero-Knowledge Post-Quantum (ML-KEM-768 + X25519).`}
+          ? `Hello ${info.recipient_name}, ${info.owner_name} is preparing a private envelope for you. Create your personal key here so you can open it in the future.`
+          : `Ciao ${info.recipient_name}, ${info.owner_name} sta preparando una busta privata per te. Crea qui la tua chiave personale per poterla aprire in futuro.`}
       </p>
-      <form class="space-y-4" onsubmit={accept}>
+      <form class="space-y-5" onsubmit={accept}>
         <div>
-          <label for="inv-pw" class="block font-medium mb-1">
-            {info.locale === 'en' ? 'Optional backup passphrase for easy recovery' : 'Passphrase opzionale per backup cifrato del seed'}
-          </label>
-          <input id="inv-pw" type="password" bind:value={backupPass} />
+          <label for="inv-pw" class="field-label">{t(info.locale, 'inviteBackupLabel')}</label>
+          <PasswordInput id="inv-pw" locale={info.locale} ariaDescribedby="inv-hint" bind:value={backupPass} />
+          <span id="inv-hint" class="field-hint">{t(info.locale, 'inviteBackupHint')}</span>
         </div>
         <button type="submit" class="btn btn-primary w-full" disabled={busy}>
-          {info.locale === 'en' ? 'Generate my X-Wing keypair' : 'Genera la mia chiave X-Wing'}
+          {busy ? t(info.locale, 'loading') : t(info.locale, 'inviteCreateBtn')}
         </button>
       </form>
     {/if}

@@ -1,7 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    CalendarClock,
+    ChevronRight,
+    CircleCheck,
+    Clock,
+    Lock,
+    Mail,
+    MessageCircle,
+    Pause,
+    Play,
+    ShieldCheck,
+    TriangleAlert,
+    UserCheck,
+    Users,
+    X,
+  } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
+  import { closeDialog, modalDialog } from '../lib/dialog';
   import { t, type Locale } from '../lib/i18n';
+  import { formatCountdown, formatSwitchState, type BadgeTone } from '../lib/labels';
 
   let { locale, navigate, totpEnabled }: { locale: Locale; navigate: (p: string) => void; totpEnabled: boolean } = $props();
 
@@ -43,6 +62,7 @@
   let unlockDialog: HTMLDialogElement | undefined = $state();
   let recoveryCode = $state('');
   let totpCode = $state('');
+  let unlockError = $state('');
 
   async function load() {
     try {
@@ -71,7 +91,8 @@
 
   async function submitEmergencyUnlock(e: SubmitEvent) {
     e.preventDefault();
-    error = '';
+    unlockError = '';
+    busy = true;
     try {
       await apiFetch('/auth/emergency-unlock', {
         method: 'POST',
@@ -80,192 +101,365 @@
           totp_code: totpEnabled ? totpCode : undefined,
         }),
       });
-      unlockDialog?.close();
+      await closeDialog(unlockDialog);
       recoveryCode = '';
       totpCode = '';
-      feedback = locale === 'it' ? 'Sbloccato in modalità bozza (DRAFT).' : 'Unlocked back to DRAFT.';
+      feedback = t(locale, 'unlockedFeedback');
       await load();
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      unlockError = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
     }
   }
 
-  function stateColor(st: string): string {
-    if (st === 'ARMED') return 'var(--safe)';
-    if (st === 'DRAFT') return 'var(--ink-muted)';
-    if (st === 'DELIVERED_LOCKED' || st === 'DELIVERING') return 'var(--danger)';
-    return 'var(--warn)';
+  function pillClass(tone: BadgeTone): string {
+    return `pill pill-${tone}`;
   }
 
-  function daysLeft(next: number | null, serverNow: number): string {
-    if (!next) return '—';
-    const diff = next - serverNow;
-    if (diff <= 0) return locale === 'it' ? 'Scaduto' : 'Due now';
-    const d = Math.floor(diff / 86400);
-    const h = Math.floor((diff % 86400) / 3600);
-    return `${d}g ${h}h`;
-  }
+  let stateInfo = $derived(data ? formatSwitchState(data.state.state, locale) : null);
+
+  let checklist = $derived.by(() => {
+    if (!data) return [];
+    return [
+      {
+        done: data.summary.recipients > 0,
+        label: t(locale, 'stepAddRecipient'),
+        optional: false,
+        href: '/recipients',
+      },
+      {
+        done: data.summary.smtp_enabled,
+        label: t(locale, 'stepConfigureEmail'),
+        optional: false,
+        href: '/settings?tab=notifications',
+      },
+      {
+        done: data.summary.guardians_enabled > 0,
+        label: t(locale, 'stepAddGuardian'),
+        optional: true,
+        href: '/settings?tab=guardians',
+      },
+      {
+        done: totpEnabled,
+        label: t(locale, 'stepEnable2fa'),
+        optional: true,
+        href: '/settings?tab=security',
+      },
+    ];
+  });
+
+  let completedCount = $derived(checklist.filter((c) => c.done).length);
+  let showChecklist = $derived(
+    Boolean(
+      data &&
+        (data.state.state === 'DRAFT' ||
+          data.summary.recipients === 0 ||
+          !data.summary.smtp_enabled ||
+          !totpEnabled),
+    ),
+  );
+
+  let emailStatus = $derived.by((): { label: string; tone: BadgeTone } => {
+    if (!data || !data.summary.smtp_enabled) return { label: t(locale, 'notConfigured'), tone: 'neutral' };
+    if (!data.summary.smtp_last_health) return { label: t(locale, 'notChecked'), tone: 'warn' };
+    if (data.summary.smtp_last_health.ok) return { label: t(locale, 'healthy'), tone: 'safe' };
+    return { label: t(locale, 'failing'), tone: 'danger' };
+  });
 </script>
 
 <div class="space-y-6">
-  <div class="flex flex-wrap items-center justify-between gap-3">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight">{t(locale, 'navDashboard')}</h1>
-      <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'tagline')}</p>
-    </div>
-    <span class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border" style="border-color: var(--safe); color: var(--safe)">
-      🛡️ {t(locale, 'pqBadge')} · X-Wing
-    </span>
+  <div class="page-header">
+    <h1 class="page-title">{t(locale, 'navDashboard')}</h1>
   </div>
 
   {#if error}
-    <div role="alert" class="card text-sm" style="border-color: var(--danger); color: var(--danger)">{error}</div>
+    <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
   {/if}
   {#if feedback}
-    <div role="status" class="card text-sm" style="border-color: var(--safe); color: var(--safe)">{feedback}</div>
+    <AlertBanner kind="success" message={feedback} {locale} onDismiss={() => (feedback = '')} />
   {/if}
 
-  {#if !data}
-    <p style="color: var(--ink-muted)">{t(locale, 'loading')}</p>
+  {#if !data || !stateInfo}
+    <div class="card py-12 text-center text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</div>
   {:else}
     {#if data.state.state === 'DELIVERED_LOCKED'}
-      <div class="card flex flex-wrap items-center justify-between gap-4" style="border-color: var(--danger)">
-        <p class="text-sm font-medium" style="color: var(--danger)">{t(locale, 'lockedBanner')}</p>
-        <button type="button" class="btn btn-danger" onclick={() => unlockDialog?.showModal()}>
+      <div
+        class="card flex flex-wrap items-center justify-between gap-4"
+        style="background-color: var(--danger-soft); border-color: color-mix(in oklab, var(--danger) 30%, transparent)"
+      >
+        <div class="flex items-start gap-3 max-w-2xl">
+          <Lock size={20} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--danger)" aria-hidden="true" />
+          <p class="text-sm font-medium" style="color: var(--danger)">{t(locale, 'lockedBanner')}</p>
+        </div>
+        <button type="button" class="btn btn-danger" onclick={() => { unlockError = ''; unlockDialog?.showModal(); }}>
           {t(locale, 'emergencyUnlock')}
         </button>
       </div>
     {/if}
 
-    <section class="grid gap-4 md:grid-cols-3">
-      <div class="card md:col-span-2 flex flex-col justify-between gap-5">
-        <div class="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'switchStatus')}</p>
-            <p class="text-3xl font-bold mt-1" style="color: {stateColor(data.state.state)}">
-              {data.state.state}
-            </p>
-          </div>
-          <div class="text-right">
-            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'nextDeadline')}</p>
-            <p class="text-2xl font-bold mt-1">{daysLeft(data.state.next_transition_at, data.server_time_utc)}</p>
-            <p class="text-xs" style="color: var(--ink-muted)">{formatTimestamp(data.state.next_transition_at, locale)}</p>
-          </div>
-        </div>
+    <div class="grid gap-6 {showChecklist ? 'xl:grid-cols-[minmax(0,1.45fr)_minmax(21rem,0.95fr)] items-start' : ''}">
+      <div class="space-y-6 min-w-0">
+        <!-- Hero Status Card -->
+        <section class="card p-5 sm:p-7 space-y-6">
+          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-5">
+            <div class="space-y-3 max-w-xl">
+              <span class={pillClass(stateInfo.tone)}>
+                {#if stateInfo.tone === 'safe'}
+                  <CircleCheck size={14} strokeWidth={2.2} aria-hidden="true" />
+                {:else if stateInfo.tone === 'warn'}
+                  <TriangleAlert size={14} strokeWidth={2.2} aria-hidden="true" />
+                {:else if stateInfo.tone === 'danger'}
+                  <Lock size={14} strokeWidth={2.2} aria-hidden="true" />
+                {:else if stateInfo.tone === 'accent'}
+                  <Pause size={14} strokeWidth={2.2} aria-hidden="true" />
+                {:else}
+                  <Clock size={14} strokeWidth={2.2} aria-hidden="true" />
+                {/if}
+                <span>{stateInfo.label}</span>
+              </span>
+              <h2 class="text-xl sm:text-2xl font-bold leading-snug">
+                {#if data.state.state === 'DRAFT'}
+                  {t(locale, 'readyWhenYouAre')}
+                {:else}
+                  {formatCountdown(data.state.next_transition_at, data.server_time_utc, locale)}
+                {/if}
+              </h2>
+              <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{stateInfo.description}</p>
+            </div>
 
-        <div class="text-sm" style="color: var(--ink-muted)">
-          {t(locale, 'lastCheckin')}: <strong style="color: var(--ink)">{formatTimestamp(data.state.last_active_checkin_at, locale)}</strong>
-        </div>
+            {#if data.state.state !== 'DRAFT' && data.state.next_transition_at}
+              <div class="card-muted sm:text-right shrink-0 space-y-1">
+                <div class="inline-flex items-center gap-1.5 text-xs font-medium" style="color: var(--ink-muted)">
+                  <CalendarClock size={14} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{t(locale, 'nextDeadline')}</span>
+                </div>
+                <p class="text-base font-bold tabular-nums">{formatTimestamp(data.state.next_transition_at, locale)}</p>
+              </div>
+            {/if}
+          </div>
 
-        {#if data.state.state !== 'DELIVERED_LOCKED'}
-          <div class="flex flex-wrap gap-3">
+          <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-4 pt-5 border-t" style="border-color: var(--border)">
+            <div class="inline-flex items-center gap-2 text-sm" style="color: var(--ink-muted)">
+              <Clock size={15} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+              <span>
+                {t(locale, 'lastCheckin')}:
+                <strong class="font-semibold" style="color: var(--ink)">
+                  {data.state.last_active_checkin_at
+                    ? formatTimestamp(data.state.last_active_checkin_at, locale)
+                    : t(locale, 'noCheckinYet')}
+                </strong>
+              </span>
+            </div>
+
+            {#if data.state.state !== 'DELIVERED_LOCKED'}
+              <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5">
+                {#if data.state.state === 'DRAFT'}
+                  <button
+                    type="button"
+                    class="btn btn-primary w-full sm:w-auto"
+                    disabled={busy}
+                    onclick={() => action('/switch/arm', t(locale, 'switchArmed'))}
+                  >
+                    <ShieldCheck size={18} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{t(locale, 'armSwitch')}</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => navigate('/simulation')}>
+                    <Play size={16} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{t(locale, 'navSimulation')}</span>
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="btn btn-safe w-full sm:w-auto"
+                    disabled={busy}
+                    onclick={() => action('/switch/checkin', t(locale, 'checkinSaved'))}
+                  >
+                    <CircleCheck size={18} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{t(locale, 'checkinNow')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-secondary w-full sm:w-auto"
+                    disabled={busy}
+                    onclick={() => action('/switch/disarm', t(locale, 'switchPaused'))}
+                  >
+                    <Pause size={16} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{t(locale, 'disarmSwitch')}</span>
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </section>
+
+        <!-- Compact Quick Summary Cards -->
+        <section class="grid grid-cols-2 {showChecklist ? 'sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4' : 'lg:grid-cols-4'} gap-3 sm:gap-4">
+          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/recipients')}>
+            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
+              <span class="text-xs font-semibold">{t(locale, 'recipientsLabel')}</span>
+              <Users size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+            </div>
+            <p class="text-2xl font-bold tabular-nums">{data.summary.recipients}</p>
+          </button>
+
+          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/settings?tab=guardians')}>
+            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
+              <span class="text-xs font-semibold">{t(locale, 'guardiansLabel')}</span>
+              <UserCheck size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+            </div>
+            <p class="text-2xl font-bold tabular-nums">{data.summary.guardians_enabled}</p>
+          </button>
+
+          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/settings?tab=notifications')}>
+            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
+              <span class="text-xs font-semibold">{t(locale, 'emailStatusLabel')}</span>
+              <Mail size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+            </div>
+            <div>
+              <span class={pillClass(emailStatus.tone)}>{emailStatus.label}</span>
+            </div>
+          </button>
+
+          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/settings?tab=notifications')}>
+            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
+              <span class="text-xs font-semibold">{t(locale, 'telegramLabel')}</span>
+              <MessageCircle size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+            </div>
+            <div>
+              <span class={pillClass(data.summary.telegram_enabled ? 'safe' : 'neutral')}>
+                {data.summary.telegram_enabled ? t(locale, 'active') : t(locale, 'inactive')}
+              </span>
+            </div>
+          </button>
+        </section>
+      </div>
+
+      <!-- Guided Setup Checklist -->
+      {#if showChecklist}
+        <section class="card p-5 sm:p-6 space-y-4 xl:sticky xl:top-8">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-lg font-bold">{t(locale, 'gettingStarted')}</h2>
+              <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'gettingStartedHint')}</p>
+            </div>
+            <span class="pill pill-accent tabular-nums">{completedCount} / {checklist.length}</span>
+          </div>
+
+          <div class="h-1.5 w-full rounded-full overflow-hidden" style="background-color: var(--card-muted)">
+            <div
+              class="h-full rounded-full transition-all duration-300"
+              style="width: {(completedCount / checklist.length) * 100}%; background-color: var(--accent)"
+            ></div>
+          </div>
+
+          <div class="divide-y" style="border-color: var(--border)">
+            {#each checklist as step}
+              <button
+                type="button"
+                class="w-full flex items-center justify-between gap-3 py-3.5 px-2 -mx-2 rounded-xl text-left cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--card-muted)]"
+                onclick={() => navigate(step.href)}
+              >
+                <span class="flex items-center gap-3 min-w-0">
+                  {#if step.done}
+                    <span
+                      class="inline-flex h-6 w-6 items-center justify-center rounded-full shrink-0"
+                      style="background-color: var(--safe-soft); color: var(--safe)"
+                      aria-hidden="true"
+                    >
+                      <CircleCheck size={16} strokeWidth={2.2} />
+                    </span>
+                  {:else}
+                    <span
+                      class="inline-flex h-6 w-6 rounded-full border-2 shrink-0"
+                      style="border-color: var(--border-strong)"
+                      aria-hidden="true"
+                    ></span>
+                  {/if}
+                  <span
+                    class="text-sm font-medium"
+                    style="color: {step.done ? 'var(--ink-muted)' : 'var(--ink)'}; text-decoration: {step.done ? 'line-through' : 'none'}"
+                  >
+                    {step.label}
+                  </span>
+                </span>
+                <ChevronRight size={16} strokeWidth={1.8} style="color: var(--ink-muted)" class="shrink-0" aria-hidden="true" />
+              </button>
+            {/each}
+          </div>
+
+          <div class="pt-1">
             <button
               type="button"
-              class="btn btn-safe"
-              disabled={busy}
-              onclick={() => action('/switch/checkin', locale === 'it' ? 'Check-in registrato!' : 'Check-in recorded!')}
+              class="btn btn-ghost btn-sm -ml-2"
+              style="color: var(--accent)"
+              onclick={() => navigate('/simulation')}
             >
-              ✓ {t(locale, 'checkinNow')}
-            </button>
-            {#if data.state.state === 'DRAFT'}
-              <button
-                type="button"
-                class="btn btn-primary"
-                disabled={busy}
-                onclick={() => action('/switch/arm', locale === 'it' ? 'Switch attivato.' : 'Switch armed.')}
-              >
-                {t(locale, 'armSwitch')}
-              </button>
-            {:else}
-              <button
-                type="button"
-                class="btn btn-secondary"
-                disabled={busy}
-                onclick={() => action('/switch/disarm', locale === 'it' ? 'Riportato in bozza.' : 'Returned to draft.')}
-              >
-                {t(locale, 'disarmSwitch')}
-              </button>
-            {/if}
-            <button type="button" class="btn btn-secondary" onclick={() => navigate('/simulation')}>
-              {t(locale, 'navSimulation')}
+              <Play size={15} strokeWidth={1.9} aria-hidden="true" />
+              <span class="whitespace-normal text-left">{t(locale, 'trySimulationLink')}</span>
+              <ChevronRight size={15} strokeWidth={2} class="shrink-0" aria-hidden="true" />
             </button>
           </div>
-        {/if}
-      </div>
-
-      <div class="card space-y-3 text-sm">
-        <div class="flex justify-between">
-          <span style="color: var(--ink-muted)">{t(locale, 'navRecipients')}</span>
-          <strong>{data.summary.recipients}</strong>
-        </div>
-        <div class="flex justify-between">
-          <span style="color: var(--ink-muted)">Guardian</span>
-          <strong>{data.summary.guardians_enabled}</strong>
-        </div>
-        <div class="flex justify-between">
-          <span style="color: var(--ink-muted)">Heartbeat Clients</span>
-          <strong>{data.summary.heartbeat_clients_enabled}</strong>
-        </div>
-        <hr style="border-color: var(--border)" />
-        <div class="flex justify-between items-center">
-          <span style="color: var(--ink-muted)">{t(locale, 'smtpHealth')}</span>
-          <strong style="color: {!data.summary.smtp_enabled ? 'var(--ink-muted)' : !data.summary.smtp_last_health ? 'var(--warn)' : data.summary.smtp_last_health.ok ? 'var(--safe)' : 'var(--danger)'}">
-            {!data.summary.smtp_enabled
-              ? t(locale, 'disabled')
-              : !data.summary.smtp_last_health
-                ? t(locale, 'notChecked')
-                : data.summary.smtp_last_health.ok
-                  ? `${t(locale, 'healthy')} (${data.summary.smtp_last_health.latency_ms ?? '?'}ms)`
-                  : t(locale, 'failing')}
-          </strong>
-        </div>
-        <div class="flex justify-between items-center">
-          <span style="color: var(--ink-muted)">{t(locale, 'telegramStatus')}</span>
-          <strong style="color: {data.summary.telegram_enabled ? 'var(--safe)' : 'var(--ink-muted)'}">
-            {data.summary.telegram_enabled ? t(locale, 'configured') : t(locale, 'disabled')}
-          </strong>
-        </div>
-      </div>
-    </section>
-
-    <section class="grid gap-4 md:grid-cols-2">
-      <button type="button" class="card text-left hover:opacity-90 cursor-pointer" onclick={() => navigate('/recipients')}>
-        <h2 class="font-semibold text-lg">{t(locale, 'recipientsTitle')} →</h2>
-        <p class="text-sm mt-1" style="color: var(--ink-muted)">
-          {locale === 'it'
-            ? 'Crea buste componibili con lettere, video/foto cifrati e riferimenti esterni, scegliendo il livello crittografico per persona.'
-            : 'Build composable envelopes with letters, encrypted media, and external references with per-recipient crypto tiers.'}
-        </p>
-      </button>
-      <button type="button" class="card text-left hover:opacity-90 cursor-pointer" onclick={() => navigate('/heartbeats')}>
-        <h2 class="font-semibold text-lg">{t(locale, 'heartbeatsTitle')} →</h2>
-        <p class="text-sm mt-1" style="color: var(--ink-muted)">
-          {locale === 'it'
-            ? 'Collega Home Assistant, PC o scorciatoie iOS con token revocabili e tetto anti-zombie.'
-            : 'Connect Home Assistant, PC scripts, or iOS Shortcuts with revocable tokens and anti-zombie caps.'}
-        </p>
-      </button>
-    </section>
+        </section>
+      {/if}
+    </div>
   {/if}
 </div>
 
-<dialog bind:this={unlockDialog} aria-labelledby="unlock-title">
-  <h1 id="unlock-title" class="text-xl font-bold mb-2">{t(locale, 'emergencyUnlock')}</h1>
-  <p class="text-sm mb-4" style="color: var(--ink-muted)">{t(locale, 'lockedBanner')}</p>
+<dialog bind:this={unlockDialog} use:modalDialog aria-labelledby="unlock-title">
+  <div class="flex items-start justify-between gap-3 mb-3">
+    <h1 id="unlock-title" class="text-xl font-bold">{t(locale, 'emergencyUnlock')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(unlockDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+  <p class="text-sm mb-5" style="color: var(--ink-muted)">{t(locale, 'lockedBanner')}</p>
+
+  {#if unlockError}
+    <div class="mb-4">
+      <AlertBanner kind="error" message={unlockError} {locale} onDismiss={() => (unlockError = '')} />
+    </div>
+  {/if}
+
   <form class="space-y-4" onsubmit={submitEmergencyUnlock}>
     <div>
-      <label for="rec-code" class="block font-medium mb-1">{t(locale, 'recoveryCode')}</label>
-      <input id="rec-code" type="text" placeholder="XXXX-XXXX-XXXX" required bind:value={recoveryCode} />
+      <label for="rec-code" class="field-label">{t(locale, 'recoveryCode')}</label>
+      <input
+        id="rec-code"
+        type="text"
+        autocorrect="off"
+        autocapitalize="characters"
+        spellcheck="false"
+        placeholder="XXXX-XXXX-XXXX"
+        required
+        bind:value={recoveryCode}
+      />
     </div>
     {#if totpEnabled}
       <div>
-        <label for="unlock-totp" class="block font-medium mb-1">{t(locale, 'totpCode')}</label>
-        <input id="unlock-totp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required bind:value={totpCode} />
+        <label for="unlock-totp" class="field-label">{t(locale, 'totpCode')}</label>
+        <input
+          id="unlock-totp"
+          type="text"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          pattern="\d{6}"
+          maxlength="6"
+          placeholder="000000"
+          class="tabular-nums tracking-widest text-center"
+          required
+          bind:value={totpCode}
+        />
       </div>
     {/if}
-    <div class="flex justify-end gap-2">
-      <button type="button" class="btn btn-secondary" autofocus onclick={() => unlockDialog?.close()}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-danger">{t(locale, 'unlockBtn')}</button>
+    <div class="flex justify-end gap-2.5 pt-2">
+      <button type="button" class="btn btn-secondary" onclick={() => closeDialog(unlockDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-danger" disabled={busy}>{t(locale, 'unlockBtn')}</button>
     </div>
   </form>
 </dialog>

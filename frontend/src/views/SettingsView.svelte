@@ -1,9 +1,59 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    Activity,
+    Bell,
+    ChevronRight,
+    CircleCheck,
+    Clock,
+    Mail,
+    MessageCircle,
+    Plus,
+    ShieldCheck,
+    Trash2,
+    UserCheck,
+    X,
+  } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
+  import CopyButton from '../components/CopyButton.svelte';
+  import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
+  import { closeDialog, modalDialog } from '../lib/dialog';
   import { t, type Locale } from '../lib/i18n';
+  import { formatAuditAction, formatAuditCategory, initials } from '../lib/labels';
 
-  let { locale }: { locale: Locale } = $props();
+  interface OwnerInfo {
+    username: string;
+    email: string;
+    simulation_email: string;
+    totp_enabled: boolean;
+    recovery_codes_remaining: number;
+    locale: Locale;
+  }
+
+  let {
+    locale,
+    initialTab = 'timing',
+    owner = null,
+    onAuthChange,
+  }: {
+    locale: Locale;
+    initialTab?: string;
+    owner?: OwnerInfo | null;
+    onAuthChange: () => void | Promise<void>;
+  } = $props();
+
+  const TAB_IDS = ['timing', 'notifications', 'guardians', 'security', 'activity'] as const;
+  type TabId = (typeof TAB_IDS)[number];
+
+  function normalizeTab(value: string | undefined): TabId {
+    return TAB_IDS.includes(value as TabId) ? (value as TabId) : 'timing';
+  }
+
+  let activeTab = $state<TabId>('timing');
+  $effect(() => {
+    activeTab = normalizeTab(initialTab);
+  });
 
   let switchCfg = $state({
     check_in_interval_days: 30,
@@ -15,6 +65,7 @@
     guardian_max_pauses: 3,
     max_passive_ext_days: 60,
   });
+
   let smtp = $state({
     enabled: false,
     host: '',
@@ -26,6 +77,7 @@
     from_name: 'Lascito',
     tls_mode: 'starttls',
   });
+
   let tg = $state({ enabled: false, bot_token: '', has_bot_token: false, owner_chat_id: '' });
   let guardians = $state<{ id: string; name: string; email: string; locale: Locale; enabled: boolean }[]>([]);
   let healthLog = $state<{ id: number; ok: boolean; latency_ms: number | null; error_message: string | null; checked_at: number }[]>([]);
@@ -37,10 +89,21 @@
 
   let totpData = $state<{ secret_base32: string; qr_png_base64: string; recovery_codes: string[] } | null>(null);
   let totpConfirmCode = $state('');
+  let totpError = $state('');
   let totpDialog: HTMLDialogElement | undefined = $state();
+
+  let disablePw = $state('');
+  let disableCode = $state('');
+  let disableError = $state('');
+  let disableDialog: HTMLDialogElement | undefined = $state();
 
   let feedback = $state('');
   let error = $state('');
+  let busy = $state(false);
+
+  $effect(() => {
+    gLocale = locale;
+  });
 
   async function loadAll() {
     try {
@@ -65,18 +128,126 @@
 
   onMount(loadAll);
 
+  function selectTab(tab: TabId) {
+    activeTab = tab;
+    feedback = '';
+    error = '';
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tab);
+      window.history.replaceState({}, '', url.pathname + url.search);
+    }
+  }
+
+  function handleTabKeydown(e: KeyboardEvent, index: number) {
+    let target = -1;
+    if (e.key === 'ArrowRight') target = (index + 1) % TAB_IDS.length;
+    else if (e.key === 'ArrowLeft') target = (index - 1 + TAB_IDS.length) % TAB_IDS.length;
+    else if (e.key === 'Home') target = 0;
+    else if (e.key === 'End') target = TAB_IDS.length - 1;
+    if (target >= 0) {
+      e.preventDefault();
+      const id = TAB_IDS[target];
+      selectTab(id);
+      document.getElementById(`settings-tab-${id}`)?.focus();
+    }
+  }
+
+  function applyPreset(kind: 'frequent' | 'balanced' | 'relaxed') {
+    if (kind === 'frequent') {
+      switchCfg = {
+        ...switchCfg,
+        check_in_interval_days: 14,
+        reminder_count: 2,
+        reminder_interval_days: 3,
+        grace_days: 5,
+        guardian_wait_days: 5,
+        guardian_pause_days: 15,
+        guardian_max_pauses: 2,
+        max_passive_ext_days: 30,
+      };
+    } else if (kind === 'balanced') {
+      switchCfg = {
+        ...switchCfg,
+        check_in_interval_days: 30,
+        reminder_count: 3,
+        reminder_interval_days: 7,
+        grace_days: 7,
+        guardian_wait_days: 7,
+        guardian_pause_days: 30,
+        guardian_max_pauses: 3,
+        max_passive_ext_days: 60,
+      };
+    } else {
+      switchCfg = {
+        ...switchCfg,
+        check_in_interval_days: 90,
+        reminder_count: 3,
+        reminder_interval_days: 10,
+        grace_days: 14,
+        guardian_wait_days: 14,
+        guardian_pause_days: 30,
+        guardian_max_pauses: 3,
+        max_passive_ext_days: 120,
+      };
+    }
+  }
+
+  let totalDaysBeforeDelivery = $derived(
+    Number(switchCfg.check_in_interval_days || 0) +
+      Number(switchCfg.reminder_count || 0) * Number(switchCfg.reminder_interval_days || 0) +
+      Number(switchCfg.grace_days || 0) +
+      (guardians.length > 0 ? Number(switchCfg.guardian_wait_days || 0) : 0),
+  );
+
+  let timingSummary = $derived.by(() => {
+    const ci = Number(switchCfg.check_in_interval_days || 0);
+    const rc = Number(switchCfg.reminder_count || 0);
+    const ri = Number(switchCfg.reminder_interval_days || 0);
+    const gr = Number(switchCfg.grace_days || 0);
+    const gw = Number(switchCfg.guardian_wait_days || 0);
+    if (locale === 'it') {
+      const rem = rc > 0 ? `${rc} ${rc === 1 ? 'promemoria' : 'promemoria'} (ogni ${ri}g)` : 'nessun promemoria';
+      const guard = guardians.length > 0 ? ` → attesa contatti fidati (${gw}g)` : '';
+      return `Controllo ogni ${ci} giorni → ${rem} → ${gr} giorni di attesa finale${guard}. Consegna dopo circa ${totalDaysBeforeDelivery} giorni senza risposta.`;
+    }
+    const rem = rc > 0 ? `${rc} ${rc === 1 ? 'reminder' : 'reminders'} (every ${ri}d)` : 'no reminders';
+    const guard = guardians.length > 0 ? ` → trusted contact wait (${gw}d)` : '';
+    return `Check-in every ${ci} days → ${rem} → ${gr} final grace days${guard}. Delivery starts after roughly ${totalDaysBeforeDelivery} days without a response.`;
+  });
+
   async function saveSwitch(e: SubmitEvent) {
     e.preventDefault();
-    feedback = ''; error = '';
+    feedback = '';
+    error = '';
+    busy = true;
     try {
-      await apiFetch('/switch/config', { method: 'PUT', body: JSON.stringify(switchCfg) });
-      feedback = locale === 'it' ? 'Tempistiche salvate.' : 'Timing configuration saved.';
-    } catch (err) { error = String(err); }
+      await apiFetch('/switch/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          check_in_interval_days: Number(switchCfg.check_in_interval_days),
+          reminder_count: Number(switchCfg.reminder_count),
+          reminder_interval_days: Number(switchCfg.reminder_interval_days),
+          grace_days: Number(switchCfg.grace_days),
+          guardian_wait_days: Number(switchCfg.guardian_wait_days),
+          guardian_pause_days: Number(switchCfg.guardian_pause_days) === 15 ? 15 : 30,
+          guardian_max_pauses: Number(switchCfg.guardian_max_pauses),
+          max_passive_ext_days: Number(switchCfg.max_passive_ext_days),
+        }),
+      });
+      feedback = t(locale, 'timingSaved');
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
   }
 
   async function saveSmtp(e: SubmitEvent) {
     e.preventDefault();
-    feedback = ''; error = '';
+    feedback = '';
+    error = '';
+    busy = true;
     try {
       await apiFetch('/notifications/smtp', {
         method: 'PUT',
@@ -87,31 +258,49 @@
         }),
       });
       smtp.password = '';
-      feedback = locale === 'it' ? 'SMTP salvato.' : 'SMTP saved.';
+      feedback = t(locale, 'smtpSaved');
       await loadAll();
-    } catch (err) { error = String(err); }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
   }
 
   async function testSmtp() {
-    feedback = ''; error = '';
+    feedback = '';
+    error = '';
     try {
       const r = await apiFetch<{ sent_to: string }>('/notifications/smtp/test', { method: 'POST' });
-      feedback = `SMTP OK → ${r.sent_to}`;
-    } catch (err) { error = err instanceof Error ? err.message : String(err); }
+      feedback = `${locale === 'it' ? 'Email di prova inviata a' : 'Test email sent to'} ${r.sent_to}`;
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function runHealth() {
-    feedback = ''; error = '';
+    feedback = '';
+    error = '';
     try {
-      const r = await apiFetch<{ ok: boolean; error_message: string | null }>('/notifications/smtp/health-check', { method: 'POST' });
-      feedback = r.ok ? 'Health check OK' : `Health check failed: ${r.error_message}`;
+      const r = await apiFetch<{ ok: boolean; error_message: string | null }>('/notifications/smtp/health-check', {
+        method: 'POST',
+      });
+      if (r.ok) {
+        feedback = locale === 'it' ? 'Connessione email funzionante.' : 'Email connection is working.';
+      } else {
+        error = r.error_message || (locale === 'it' ? 'Verifica non riuscita.' : 'Check failed.');
+      }
       await loadAll();
-    } catch (err) { error = String(err); }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function saveTg(e: SubmitEvent) {
     e.preventDefault();
-    feedback = ''; error = '';
+    feedback = '';
+    error = '';
+    busy = true;
     try {
       await apiFetch('/notifications/telegram', {
         method: 'PUT',
@@ -122,188 +311,639 @@
         }),
       });
       tg.bot_token = '';
-      feedback = locale === 'it' ? 'Telegram salvato.' : 'Telegram saved.';
+      feedback = t(locale, 'telegramSaved');
       await loadAll();
-    } catch (err) { error = String(err); }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
   }
 
   async function testTg() {
-    feedback = ''; error = '';
+    feedback = '';
+    error = '';
     try {
       await apiFetch('/notifications/telegram/test', { method: 'POST' });
-      feedback = 'Telegram OK';
-    } catch (err) { error = err instanceof Error ? err.message : String(err); }
+      feedback = locale === 'it' ? 'Messaggio di prova inviato su Telegram.' : 'Test message sent on Telegram.';
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function addGuardian(e: SubmitEvent) {
     e.preventDefault();
-    await apiFetch('/guardians', {
-      method: 'POST',
-      body: JSON.stringify({ name: gName, email: gEmail, locale: gLocale, enabled: true }),
-    });
-    gName = ''; gEmail = '';
-    await loadAll();
+    error = '';
+    try {
+      await apiFetch('/guardians', {
+        method: 'POST',
+        body: JSON.stringify({ name: gName, email: gEmail, locale: gLocale, enabled: true }),
+      });
+      gName = '';
+      gEmail = '';
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function delGuardian(id: string) {
-    await apiFetch(`/guardians/${id}`, { method: 'DELETE' });
-    await loadAll();
+    try {
+      await apiFetch(`/guardians/${id}`, { method: 'DELETE' });
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function beginTotp() {
-    totpData = await apiFetch('/auth/totp/begin', { method: 'POST' });
-    totpDialog?.showModal();
+    totpError = '';
+    try {
+      totpData = await apiFetch('/auth/totp/begin', { method: 'POST' });
+      totpConfirmCode = '';
+      totpDialog?.showModal();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function confirmTotp(e: SubmitEvent) {
     e.preventDefault();
+    totpError = '';
     try {
-      await apiFetch('/auth/totp/confirm', { method: 'POST', body: JSON.stringify({ code: totpConfirmCode }) });
-      totpDialog?.close();
+      await apiFetch('/auth/totp/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ code: totpConfirmCode }),
+      });
+      await closeDialog(totpDialog);
       totpConfirmCode = '';
-      feedback = locale === 'it' ? '2FA TOTP attivata! Conserva i codici di recupero offline.' : '2FA TOTP enabled! Store recovery codes offline.';
-    } catch (err) { error = err instanceof Error ? err.message : String(err); }
+      feedback = t(locale, 'twoFactorEnabledFeedback');
+      await onAuthChange();
+      await loadAll();
+    } catch (err) {
+      totpError = err instanceof Error ? err.message : String(err);
+    }
   }
+
+  async function submitDisableTotp(e: SubmitEvent) {
+    e.preventDefault();
+    disableError = '';
+    try {
+      await apiFetch('/auth/totp/disable', {
+        method: 'POST',
+        body: JSON.stringify({ password: disablePw, totp_code: disableCode }),
+      });
+      await closeDialog(disableDialog);
+      disablePw = '';
+      disableCode = '';
+      feedback = t(locale, 'twoFactorDisabledFeedback');
+      await onAuthChange();
+      await loadAll();
+    } catch (err) {
+      disableError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  let tabs = $derived([
+    { id: 'timing' as TabId, label: t(locale, 'tabTiming'), icon: Clock },
+    { id: 'notifications' as TabId, label: t(locale, 'tabNotifications'), icon: Bell },
+    { id: 'guardians' as TabId, label: t(locale, 'tabGuardians'), icon: UserCheck },
+    { id: 'security' as TabId, label: t(locale, 'tabSecurity'), icon: ShieldCheck },
+    { id: 'activity' as TabId, label: t(locale, 'tabActivity'), icon: Activity },
+  ]);
 </script>
 
 <div class="space-y-6">
-  <h1 class="text-2xl font-bold tracking-tight">{t(locale, 'navSettings')}</h1>
+  <div class="page-header">
+    <h1 class="page-title">{t(locale, 'settingsTitle')}</h1>
+  </div>
+
+  <div role="tablist" aria-label={t(locale, 'settingsTitle')} class="tablist">
+    {#each tabs as tab, idx}
+      {@const Icon = tab.icon}
+      <button
+        type="button"
+        role="tab"
+        id="settings-tab-{tab.id}"
+        class="tab-btn"
+        aria-selected={activeTab === tab.id}
+        tabindex={activeTab === tab.id ? 0 : -1}
+        onclick={() => selectTab(tab.id)}
+        onkeydown={(e) => handleTabKeydown(e, idx)}
+      >
+        <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+        <span>{tab.label}</span>
+      </button>
+    {/each}
+  </div>
 
   {#if error}
-    <div role="alert" class="card text-sm" style="border-color: var(--danger); color: var(--danger)">{error}</div>
+    <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
   {/if}
   {#if feedback}
-    <div role="status" class="card text-sm" style="border-color: var(--safe); color: var(--safe)">{feedback}</div>
+    <AlertBanner kind="success" message={feedback} {locale} onDismiss={() => (feedback = '')} />
   {/if}
 
-  <form class="card space-y-4" onsubmit={saveSwitch}>
-    <h2 class="text-lg font-bold">{locale === 'it' ? 'Tempistiche Dead Man’s Switch' : 'Dead Man’s Switch Timing'}</h2>
-    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <div><label for="sc-int" class="block text-sm mb-1">Check-in (giorni)</label><input id="sc-int" type="number" min="1" bind:value={switchCfg.check_in_interval_days} /></div>
-      <div><label for="sc-rc" class="block text-sm mb-1">Solleciti (N)</label><input id="sc-rc" type="number" min="0" bind:value={switchCfg.reminder_count} /></div>
-      <div><label for="sc-ri" class="block text-sm mb-1">Intervallo solleciti (g)</label><input id="sc-ri" type="number" min="1" bind:value={switchCfg.reminder_interval_days} /></div>
-      <div><label for="sc-gr" class="block text-sm mb-1">Grace period (g)</label><input id="sc-gr" type="number" min="1" bind:value={switchCfg.grace_days} /></div>
-      <div><label for="sc-gw" class="block text-sm mb-1">Attesa Guardian (g)</label><input id="sc-gw" type="number" min="1" bind:value={switchCfg.guardian_wait_days} /></div>
-      <div><label for="sc-gp" class="block text-sm mb-1">Pausa Guardian (15/30)</label><select id="sc-gp" bind:value={switchCfg.guardian_pause_days}><option value={15}>15</option><option value={30}>30</option></select></div>
-      <div><label for="sc-gm" class="block text-sm mb-1">Max pause</label><input id="sc-gm" type="number" min="1" bind:value={switchCfg.guardian_max_pauses} /></div>
-      <div><label for="sc-mp" class="block text-sm mb-1">Tetto passive HB (g)</label><input id="sc-mp" type="number" min="0" bind:value={switchCfg.max_passive_ext_days} /></div>
-    </div>
-    <button type="submit" class="btn btn-primary">{t(locale, 'save')}</button>
-  </form>
-
-  <section class="card space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-lg font-bold">2FA TOTP & Recovery Codes</h2>
-      <button type="button" class="btn btn-secondary" onclick={beginTotp}>
-        {locale === 'it' ? 'Configura / Rigenera 2FA' : 'Setup / Regenerate 2FA'}
-      </button>
-    </div>
-  </section>
-
-  <section class="card space-y-4">
-    <h2 class="text-lg font-bold">Guardian ({locale === 'it' ? 'Contatti fidati' : 'Trusted contacts'})</h2>
-    <form class="grid gap-3 md:grid-cols-4 items-end" onsubmit={addGuardian}>
-      <div><label for="gn" class="block text-sm mb-1">Nome</label><input id="gn" type="text" required bind:value={gName} /></div>
-      <div><label for="ge" class="block text-sm mb-1">Email</label><input id="ge" type="email" required bind:value={gEmail} /></div>
-      <div><label for="gl" class="block text-sm mb-1">{t(locale, 'language')}</label><select id="gl" bind:value={gLocale}><option value="it">IT</option><option value="en">EN</option></select></div>
-      <button type="submit" class="btn btn-primary">+ Guardian</button>
-    </form>
-    {#each guardians as g}
-      <div class="flex items-center justify-between border-t pt-3" style="border-color: var(--border)">
-        <span class="text-sm"><strong>{g.name}</strong> · {g.email} ({g.locale.toUpperCase()})</span>
-        <button type="button" class="btn btn-danger" onclick={() => delGuardian(g.id)}>{t(locale, 'delete')}</button>
-      </div>
-    {/each}
-  </section>
-
-  <form class="card space-y-4" onsubmit={saveSmtp}>
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-lg font-bold">SMTP & Health Monitor</h2>
-      <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={smtp.enabled} /> {t(locale, 'configured')}</label>
-    </div>
-    <div class="grid gap-3 sm:grid-cols-3">
-      <div><label for="sh" class="block text-sm mb-1">Host</label><input id="sh" type="text" bind:value={smtp.host} /></div>
-      <div><label for="sp" class="block text-sm mb-1">Port</label><input id="sp" type="number" bind:value={smtp.port} /></div>
-      <div><label for="st" class="block text-sm mb-1">TLS</label><select id="st" bind:value={smtp.tls_mode}><option value="starttls">STARTTLS</option><option value="smtps">SMTPS</option><option value="none">None (local dev)</option></select></div>
-      <div><label for="su" class="block text-sm mb-1">Username</label><input id="su" type="text" bind:value={smtp.username} /></div>
-      <div><label for="spw" class="block text-sm mb-1">Password {smtp.has_password ? '(saved)' : ''}</label><input id="spw" type="password" bind:value={smtp.password} placeholder={smtp.has_password ? '••••••' : ''} /></div>
-      <div><label for="sf" class="block text-sm mb-1">From email</label><input id="sf" type="email" bind:value={smtp.from_email} /></div>
-    </div>
-    <div class="flex flex-wrap gap-2">
-      <button type="submit" class="btn btn-primary">{t(locale, 'save')}</button>
-      <button type="button" class="btn btn-secondary" onclick={testSmtp}>Test Email</button>
-      <button type="button" class="btn btn-secondary" onclick={runHealth}>Health Check</button>
-    </div>
-    {#if healthLog.length > 0}
-      <div class="text-xs space-y-1 pt-2 border-t" style="border-color: var(--border)">
-        {#each healthLog.slice(0, 5) as h}
-          <div style="color: {h.ok ? 'var(--safe)' : 'var(--danger)'}">
-            {formatTimestamp(h.checked_at, locale)} — {h.ok ? `OK (${h.latency_ms}ms)` : h.error_message}
+  <!-- Tab 1: Timing -->
+  {#if activeTab === 'timing'}
+    <div role="tabpanel" aria-labelledby="settings-tab-timing" class="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.9fr)] items-start">
+      <form class="card space-y-6 min-w-0" onsubmit={saveSwitch}>
+        <div class="space-y-2.5">
+          <span class="field-label mb-0">{t(locale, 'presetsLabel')}</span>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('frequent')}>
+              {t(locale, 'presetFrequent')}
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('balanced')}>
+              {t(locale, 'presetBalanced')}
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('relaxed')}>
+              {t(locale, 'presetRelaxed')}
+            </button>
           </div>
-        {/each}
-      </div>
-    {/if}
-  </form>
-
-  <form class="card space-y-4" onsubmit={saveTg}>
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <h2 class="text-lg font-bold">Telegram Bot (1-Tap Check-in & Alert SMTP)</h2>
-      <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={tg.enabled} /> {t(locale, 'configured')}</label>
-    </div>
-    <div class="grid gap-3 sm:grid-cols-2">
-      <div><label for="tgt" class="block text-sm mb-1">Bot Token {tg.has_bot_token ? '(saved)' : ''}</label><input id="tgt" type="password" bind:value={tg.bot_token} placeholder={tg.has_bot_token ? '••••••' : ''} /></div>
-      <div><label for="tgc" class="block text-sm mb-1">Owner Chat ID</label><input id="tgc" type="text" bind:value={tg.owner_chat_id} /></div>
-    </div>
-    <div class="flex flex-wrap gap-2">
-      <button type="submit" class="btn btn-primary">{t(locale, 'save')}</button>
-      <button type="button" class="btn btn-secondary" onclick={testTg}>Test Telegram</button>
-    </div>
-  </form>
-
-  <section class="card space-y-2">
-    <h2 class="text-lg font-bold">{t(locale, 'auditLog')}</h2>
-    <div class="overflow-x-auto max-h-72 overflow-y-auto">
-      <table class="w-full text-xs text-left">
-        <thead><tr style="color: var(--ink-muted)"><th class="py-1 pr-3">UTC</th><th class="py-1 pr-3">Category</th><th class="py-1 pr-3">Action</th><th class="py-1">Actor</th></tr></thead>
-        <tbody>
-          {#each audit as a}
-            <tr class="border-t" style="border-color: var(--border)">
-              <td class="py-1.5 pr-3 whitespace-nowrap">{formatTimestamp(a.created_at, locale)}</td>
-              <td class="py-1.5 pr-3">{a.category}</td>
-              <td class="py-1.5 pr-3 font-mono">{a.action}</td>
-              <td class="py-1.5">{a.actor}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </section>
-</div>
-
-<dialog bind:this={totpDialog} aria-labelledby="totp-dlg-title">
-  <h1 id="totp-dlg-title" class="text-xl font-bold mb-2">2FA TOTP Setup</h1>
-  {#if totpData}
-    <div class="space-y-4">
-      <div class="flex justify-center bg-white p-3 rounded-lg">
-        <img src="data:image/png;base64,{totpData.qr_png_base64}" alt="TOTP QR code" class="w-44 h-44" />
-      </div>
-      <div class="text-xs font-mono break-all p-2 rounded" style="background: var(--card-muted)">{totpData.secret_base32}</div>
-      <div>
-        <p class="text-sm font-semibold mb-1">{locale === 'it' ? 'Stampa o salva offline questi 10 codici monouso:' : 'Print or store these 10 single-use recovery codes offline:'}</p>
-        <div class="grid grid-cols-2 gap-1 text-xs font-mono p-2 rounded" style="background: var(--card-muted)">
-          {#each totpData.recovery_codes as c}<span>{c}</span>{/each}
         </div>
-      </div>
-      <form class="space-y-3" onsubmit={confirmTotp}>
-        <div>
-          <label for="totp-verify" class="block font-medium mb-1">{t(locale, 'totpCode')}</label>
-          <input id="totp-verify" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" required bind:value={totpConfirmCode} />
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="sc-int" class="field-label">{t(locale, 'checkInInterval')}</label>
+            <input id="sc-int" type="number" min="1" bind:value={switchCfg.check_in_interval_days} />
+          </div>
+          <div>
+            <label for="sc-rc" class="field-label">{t(locale, 'reminderCount')}</label>
+            <input id="sc-rc" type="number" min="0" bind:value={switchCfg.reminder_count} />
+          </div>
+          <div>
+            <label for="sc-ri" class="field-label">{t(locale, 'reminderInterval')}</label>
+            <input id="sc-ri" type="number" min="1" bind:value={switchCfg.reminder_interval_days} />
+          </div>
+          <div>
+            <label for="sc-gr" class="field-label">{t(locale, 'graceDays')}</label>
+            <input id="sc-gr" type="number" min="1" bind:value={switchCfg.grace_days} />
+          </div>
         </div>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="btn btn-secondary" onclick={() => totpDialog?.close()}>{t(locale, 'cancel')}</button>
-          <button type="submit" class="btn btn-primary">{locale === 'it' ? 'Attiva 2FA' : 'Enable 2FA'}</button>
+
+        <details class="disclosure">
+          <summary>
+            <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
+            <span>{t(locale, 'advancedTiming')}</span>
+          </summary>
+          <div class="disclosure-body pt-4 grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="sc-gw" class="field-label">{t(locale, 'guardianWaitDays')}</label>
+              <input id="sc-gw" type="number" min="1" bind:value={switchCfg.guardian_wait_days} />
+            </div>
+            <div>
+              <label for="sc-gp" class="field-label">{t(locale, 'guardianPauseDays')}</label>
+              <select id="sc-gp" bind:value={switchCfg.guardian_pause_days}>
+                <option value={15}>{t(locale, 'days15')}</option>
+                <option value={30}>{t(locale, 'days30')}</option>
+              </select>
+            </div>
+            <div>
+              <label for="sc-gm" class="field-label">{t(locale, 'guardianMaxPauses')}</label>
+              <input id="sc-gm" type="number" min="1" bind:value={switchCfg.guardian_max_pauses} />
+            </div>
+            <div>
+              <label for="sc-mp" class="field-label">{t(locale, 'maxPassiveExt')}</label>
+              <input id="sc-mp" type="number" min="0" bind:value={switchCfg.max_passive_ext_days} />
+              <span class="field-hint">{t(locale, 'maxPassiveExtHint')}</span>
+            </div>
+          </div>
+        </details>
+
+        <div class="flex justify-end">
+          <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
+        </div>
+      </form>
+
+      <aside class="card space-y-5 xl:sticky xl:top-8" style="background-color: var(--surface-elevated)">
+        <div class="space-y-1.5">
+          <p class="text-xs font-semibold" style="color: var(--accent)">{t(locale, 'timingFlowTitle')}</p>
+          <p class="text-sm leading-relaxed">{timingSummary}</p>
+        </div>
+
+        <ol class="space-y-2.5 text-sm border-t pt-4" style="border-color: var(--border)">
+          <li class="flex items-center justify-between gap-2">
+            <span style="color: var(--ink-muted)">{locale === 'it' ? 'Intervallo di controllo' : 'Check-in interval'}</span>
+            <strong class="tabular-nums">{Number(switchCfg.check_in_interval_days || 0)} {locale === 'it' ? 'g' : 'd'}</strong>
+          </li>
+          <li class="flex items-center justify-between gap-2">
+            <span style="color: var(--ink-muted)">{locale === 'it' ? 'Promemoria' : 'Reminders'}</span>
+            <strong class="tabular-nums">
+              {Number(switchCfg.reminder_count || 0)} × {Number(switchCfg.reminder_interval_days || 0)} {locale === 'it' ? 'g' : 'd'}
+            </strong>
+          </li>
+          <li class="flex items-center justify-between gap-2">
+            <span style="color: var(--ink-muted)">{locale === 'it' ? 'Attesa finale' : 'Grace period'}</span>
+            <strong class="tabular-nums">{Number(switchCfg.grace_days || 0)} {locale === 'it' ? 'g' : 'd'}</strong>
+          </li>
+          {#if guardians.length > 0}
+            <li class="flex items-center justify-between gap-2">
+              <span style="color: var(--ink-muted)">{locale === 'it' ? 'Attesa contatti fidati' : 'Trusted contact wait'}</span>
+              <strong class="tabular-nums">{Number(switchCfg.guardian_wait_days || 0)} {locale === 'it' ? 'g' : 'd'}</strong>
+            </li>
+          {/if}
+          <li class="flex items-center justify-between gap-2 border-t pt-2.5 font-bold" style="border-color: var(--border)">
+            <span>{locale === 'it' ? 'Totale stimato' : 'Estimated total'}</span>
+            <span class="tabular-nums" style="color: var(--accent)">
+              ~{totalDaysBeforeDelivery} {locale === 'it' ? 'giorni' : 'days'}
+            </span>
+          </li>
+        </ol>
+      </aside>
+    </div>
+  {/if}
+
+  <!-- Tab 2: Notifications -->
+  {#if activeTab === 'notifications'}
+    <div role="tabpanel" aria-labelledby="settings-tab-notifications" class="grid gap-6 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] items-start">
+      <form class="card space-y-5 min-w-0" onsubmit={saveSmtp}>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <Mail size={19} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+            <h2 class="text-lg font-bold">{t(locale, 'smtpTitle')}</h2>
+            <span class="pill {smtp.enabled ? 'pill-safe' : 'pill-neutral'}">
+              {smtp.enabled ? t(locale, 'active') : t(locale, 'inactive')}
+            </span>
+          </div>
+          <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
+            <input type="checkbox" bind:checked={smtp.enabled} />
+            <span>{t(locale, 'active')}</span>
+          </label>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="sm:col-span-2 lg:col-span-2">
+            <label for="sh" class="field-label">{t(locale, 'smtpHost')}</label>
+            <input id="sh" type="text" autocorrect="off" autocapitalize="none" placeholder="smtp.example.com" bind:value={smtp.host} />
+          </div>
+          <div>
+            <label for="sp" class="field-label">{t(locale, 'smtpPort')}</label>
+            <input id="sp" type="number" bind:value={smtp.port} />
+          </div>
+          <div>
+            <label for="st" class="field-label">{t(locale, 'smtpTls')}</label>
+            <select id="st" bind:value={smtp.tls_mode}>
+              <option value="starttls">STARTTLS</option>
+              <option value="smtps">SSL / TLS</option>
+              <option value="none">{locale === 'it' ? 'Nessuna (solo test locale)' : 'None (local test only)'}</option>
+            </select>
+          </div>
+          <div>
+            <label for="su" class="field-label">{t(locale, 'smtpUser')}</label>
+            <input id="su" type="text" autocorrect="off" autocapitalize="none" bind:value={smtp.username} />
+          </div>
+          <div>
+            <label for="spw" class="field-label">
+              {t(locale, 'smtpPassword')} {smtp.has_password ? `(${t(locale, 'smtpSavedPw')})` : ''}
+            </label>
+            <PasswordInput
+              id="spw"
+              placeholder={smtp.has_password ? '••••••••' : ''}
+              {locale}
+              bind:value={smtp.password}
+            />
+          </div>
+          <div class="sm:col-span-2 lg:col-span-2">
+            <label for="sf" class="field-label">{t(locale, 'smtpFromEmail')}</label>
+            <input id="sf" type="email" autocorrect="off" autocapitalize="none" bind:value={smtp.from_email} />
+          </div>
+          <div>
+            <label for="sfn" class="field-label">{t(locale, 'smtpFromName')}</label>
+            <input id="sfn" type="text" bind:value={smtp.from_name} />
+          </div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5">
+          <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
+          <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={testSmtp}>{t(locale, 'smtpTest')}</button>
+          <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={runHealth}>{t(locale, 'smtpVerify')}</button>
+        </div>
+
+        {#if healthLog.length > 0}
+          <div class="pt-4 border-t space-y-2" style="border-color: var(--border)">
+            <p class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'smtpHistory')}</p>
+            <div class="space-y-1.5 text-xs">
+              {#each healthLog.slice(0, 3) as h}
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="pill py-0 px-2 {h.ok ? 'pill-safe' : 'pill-danger'}">
+                    {h.ok ? t(locale, 'healthy') : t(locale, 'failing')}
+                  </span>
+                  <span class="tabular-nums" style="color: var(--ink-muted)">{formatTimestamp(h.checked_at, locale)}</span>
+                  {#if !h.ok && h.error_message}
+                    <span style="color: var(--danger)">{h.error_message}</span>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </form>
+
+      <form class="card space-y-5 min-w-0" onsubmit={saveTg}>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2.5">
+              <MessageCircle size={19} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+              <h2 class="text-lg font-bold">{t(locale, 'telegramTitle')}</h2>
+              <span class="pill {tg.enabled ? 'pill-safe' : 'pill-neutral'}">
+                {tg.enabled ? t(locale, 'active') : t(locale, 'inactive')}
+              </span>
+            </div>
+            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'telegramDesc')}</p>
+          </div>
+          <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
+            <input type="checkbox" bind:checked={tg.enabled} />
+            <span>{t(locale, 'active')}</span>
+          </label>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+          <div>
+            <label for="tgt" class="field-label">
+              {t(locale, 'telegramToken')} {tg.has_bot_token ? `(${t(locale, 'smtpSavedPw')})` : ''}
+            </label>
+            <PasswordInput
+              id="tgt"
+              placeholder={tg.has_bot_token ? '••••••••' : ''}
+              {locale}
+              bind:value={tg.bot_token}
+            />
+          </div>
+          <div>
+            <label for="tgc" class="field-label">{t(locale, 'telegramChatId')}</label>
+            <input id="tgc" type="text" autocorrect="off" autocapitalize="none" bind:value={tg.owner_chat_id} />
+          </div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5">
+          <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
+          <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={testTg}>{t(locale, 'telegramTest')}</button>
         </div>
       </form>
     </div>
   {/if}
+
+  <!-- Tab 3: Guardians / Trusted Contacts -->
+  {#if activeTab === 'guardians'}
+    <div role="tabpanel" aria-labelledby="settings-tab-guardians" class="grid gap-6 xl:grid-cols-[24rem_minmax(0,1fr)] items-start">
+      <form class="card space-y-4 min-w-0" onsubmit={addGuardian}>
+        <div class="space-y-1">
+          <h2 class="text-lg font-bold">{t(locale, 'guardiansTitle')}</h2>
+          <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'guardiansDesc')}</p>
+        </div>
+
+        <div>
+          <label for="gn" class="field-label">{t(locale, 'recipientName')}</label>
+          <input id="gn" type="text" required bind:value={gName} />
+        </div>
+        <div>
+          <label for="ge" class="field-label">{t(locale, 'recipientEmail')}</label>
+          <input id="ge" type="email" autocorrect="off" autocapitalize="none" required bind:value={gEmail} />
+        </div>
+        <div>
+          <label for="gl" class="field-label">{t(locale, 'language')}</label>
+          <select id="gl" bind:value={gLocale}>
+            <option value="it">IT</option>
+            <option value="en">EN</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary w-full">
+          <Plus size={17} strokeWidth={2} aria-hidden="true" />
+          <span>{t(locale, 'addGuardian')}</span>
+        </button>
+      </form>
+
+      <div class="card space-y-3 min-w-0">
+        {#if guardians.length === 0}
+          <div class="empty-state py-8">
+            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'noGuardians')}</p>
+          </div>
+        {:else}
+          <div class="divide-y" style="border-color: var(--border)">
+            {#each guardians as g}
+              <div class="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="avatar w-10 h-10 text-sm" aria-hidden="true">{initials(g.name)}</span>
+                  <div class="min-w-0">
+                    <div class="font-semibold text-sm truncate">{g.name}</div>
+                    <div class="text-xs truncate" style="color: var(--ink-muted)">{g.email}</div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="pill pill-neutral">{g.locale.toUpperCase()}</span>
+                  <button
+                    type="button"
+                    class="btn btn-danger-soft btn-icon"
+                    aria-label={t(locale, 'delete')}
+                    onclick={() => delGuardian(g.id)}
+                  >
+                    <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Tab 4: Security -->
+  {#if activeTab === 'security'}
+    <div role="tabpanel" aria-labelledby="settings-tab-security" class="space-y-5">
+      <section class="card max-w-3xl space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div class="space-y-1.5 max-w-xl">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <h2 class="text-lg font-bold">{t(locale, 'twoFactorTitle')}</h2>
+              <span class="pill {owner?.totp_enabled ? 'pill-safe' : 'pill-warn'}">
+                {#if owner?.totp_enabled}
+                  <CircleCheck size={13} strokeWidth={2.2} aria-hidden="true" />
+                {/if}
+                <span>{owner?.totp_enabled ? t(locale, 'twoFactorEnabled') : t(locale, 'twoFactorDisabled')}</span>
+              </span>
+            </div>
+            <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'twoFactorDesc')}</p>
+            {#if owner?.totp_enabled}
+              <p class="text-xs font-medium pt-1" style="color: var(--ink-muted)">
+                {t(locale, 'recoveryCodesLeft')}: <strong class="tabular-nums" style="color: var(--ink)">{owner.recovery_codes_remaining}</strong>
+              </p>
+            {/if}
+          </div>
+
+          <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2 shrink-0">
+            <button type="button" class="btn btn-primary btn-sm w-full sm:w-auto" onclick={beginTotp}>
+              {owner?.totp_enabled ? t(locale, 'regen2fa') : t(locale, 'setup2fa')}
+            </button>
+            {#if owner?.totp_enabled}
+              <button type="button" class="btn btn-danger-soft btn-sm w-full sm:w-auto" onclick={() => { disableError = ''; disableDialog?.showModal(); }}>
+                {t(locale, 'disable2fa')}
+              </button>
+            {/if}
+          </div>
+        </div>
+      </section>
+    </div>
+  {/if}
+
+  <!-- Tab 5: Activity -->
+  {#if activeTab === 'activity'}
+    <div role="tabpanel" aria-labelledby="settings-tab-activity" class="space-y-5">
+      <section class="card space-y-4">
+        <h2 class="text-lg font-bold">{t(locale, 'activityTitle')}</h2>
+        {#if audit.length === 0}
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'noActivity')}</p>
+        {:else}
+          <div tabindex="0" role="region" aria-label={t(locale, 'activityTitle')} class="table-wrapper">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th>{t(locale, 'colDate')}</th>
+                  <th>{t(locale, 'colSection')}</th>
+                  <th>{t(locale, 'colEvent')}</th>
+                  <th>{t(locale, 'colActor')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each audit as a}
+                  <tr>
+                    <td data-label={t(locale, 'colDate')} class="text-xs tabular-nums whitespace-nowrap" style="color: var(--ink-muted)">
+                      {formatTimestamp(a.created_at, locale)}
+                    </td>
+                    <td data-label={t(locale, 'colSection')}>
+                      <span class="pill pill-neutral">{formatAuditCategory(a.category, locale)}</span>
+                    </td>
+                    <td data-label={t(locale, 'colEvent')} class="text-xs font-medium">{formatAuditAction(a.action, locale)}</td>
+                    <td data-label={t(locale, 'colActor')} class="text-xs" style="color: var(--ink-muted)">{a.actor}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </section>
+    </div>
+  {/if}
+</div>
+
+<!-- 2FA Setup Dialog -->
+<dialog bind:this={totpDialog} use:modalDialog={{ lightDismiss: false }} aria-labelledby="totp-dlg-title">
+  <div class="flex items-start justify-between gap-3 mb-2">
+    <h1 id="totp-dlg-title" class="text-xl font-bold">{t(locale, 'twoFactorTitle')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(totpDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  {#if totpData}
+    <div class="space-y-4">
+      <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'scanQrHint')}</p>
+
+      <div class="flex justify-center bg-white p-4 rounded-2xl border mx-auto w-fit" style="border-color: var(--border)">
+        <img src="data:image/png;base64,{totpData.qr_png_base64}" alt="QR code" class="w-44 h-44" />
+      </div>
+
+      <div class="card-muted space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'manualKeyLabel')}</span>
+          <CopyButton text={totpData.secret_base32} {locale} />
+        </div>
+        <div class="font-mono text-xs break-all select-all">{totpData.secret_base32}</div>
+      </div>
+
+      <div class="card-muted space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold">{t(locale, 'recoveryCodesTitle')}</p>
+            <p class="text-xs" style="color: var(--ink-muted)">{t(locale, 'recoveryCodesHint')}</p>
+          </div>
+          <CopyButton text={totpData.recovery_codes.join('\n')} {locale} />
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 text-xs font-mono pt-1">
+          {#each totpData.recovery_codes as c}
+            <span class="px-2 py-1 rounded-lg select-all" style="background-color: var(--card)">{c}</span>
+          {/each}
+        </div>
+      </div>
+
+      {#if totpError}
+        <AlertBanner kind="error" message={totpError} {locale} onDismiss={() => (totpError = '')} />
+      {/if}
+
+      <form class="space-y-4" onsubmit={confirmTotp}>
+        <div>
+          <label for="totp-verify" class="field-label">{t(locale, 'totpCode')}</label>
+          <input
+            id="totp-verify"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern="\d{6}"
+            maxlength="6"
+            placeholder="000000"
+            class="tabular-nums tracking-widest text-center text-lg"
+            required
+            bind:value={totpConfirmCode}
+          />
+        </div>
+        <div class="flex justify-end gap-2.5">
+          <button type="button" class="btn btn-secondary" onclick={() => closeDialog(totpDialog)}>{t(locale, 'cancel')}</button>
+          <button type="submit" class="btn btn-primary">{t(locale, 'verifyAndEnable')}</button>
+        </div>
+      </form>
+    </div>
+  {/if}
+</dialog>
+
+<!-- Disable 2FA Dialog -->
+<dialog bind:this={disableDialog} use:modalDialog aria-labelledby="disable-totp-title">
+  <div class="flex items-start justify-between gap-3 mb-3">
+    <h1 id="disable-totp-title" class="text-xl font-bold">{t(locale, 'disable2faTitle')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(disableDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  {#if disableError}
+    <div class="mb-4">
+      <AlertBanner kind="error" message={disableError} {locale} onDismiss={() => (disableError = '')} />
+    </div>
+  {/if}
+
+  <form class="space-y-4" onsubmit={submitDisableTotp}>
+    <div>
+      <label for="dis-pw" class="field-label">{t(locale, 'password')}</label>
+      <PasswordInput id="dis-pw" autocomplete="current-password" required {locale} bind:value={disablePw} />
+    </div>
+    <div>
+      <label for="dis-totp" class="field-label">{t(locale, 'totpCode')}</label>
+      <input
+        id="dis-totp"
+        type="text"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        pattern="\d{6}"
+        maxlength="6"
+        placeholder="000000"
+        class="tabular-nums tracking-widest text-center text-lg"
+        required
+        bind:value={disableCode}
+      />
+    </div>
+    <div class="flex justify-end gap-2.5 pt-2">
+      <button type="button" class="btn btn-secondary" onclick={() => closeDialog(disableDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-danger">{t(locale, 'disable2fa')}</button>
+    </div>
+  </form>
 </dialog>

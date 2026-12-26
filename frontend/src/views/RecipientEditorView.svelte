@@ -1,5 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    Archive,
+    ArrowDown,
+    ArrowLeft,
+    ArrowUp,
+    CircleCheck,
+    Clock,
+    Eye,
+    FileText,
+    Image,
+    Link2,
+    Lock,
+    Mail,
+    Pencil,
+    Plus,
+    Trash2,
+    Upload,
+    X,
+  } from 'lucide-svelte';
+  import AlertBanner from '../components/AlertBanner.svelte';
+  import CopyButton from '../components/CopyButton.svelte';
+  import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, formatBytes } from '../lib/api';
   import {
     decryptItemField,
@@ -11,8 +33,10 @@
     type E2eePassphraseEnvelope,
     type E2eeXWingEnvelope,
   } from '../lib/crypto';
-  import { renderSafeMarkdown } from '../lib/sanitize';
+  import { closeDialog, modalDialog } from '../lib/dialog';
   import { t, type Locale } from '../lib/i18n';
+  import { formatItemType, formatRecipientStatus, formatTier, initials } from '../lib/labels';
+  import { renderSafeMarkdown } from '../lib/sanitize';
 
   let {
     locale,
@@ -28,6 +52,7 @@
     payload: Record<string, unknown> | string;
     content_type?: string | null;
     plaintext_size?: number | null;
+    include_in_email?: boolean;
     is_client_encrypted: boolean;
   }
 
@@ -48,26 +73,45 @@
   let error = $state('');
   let feedback = $state('');
   let busy = $state(false);
+  let uploading = $state(false);
 
   // Transient client-side unlocking material (never persisted on server!)
   let e2eePassphrase = $state('');
   let unlockedDek = $state<Uint8Array | null>(null);
   let splitPartB = $state('');
-
-  // Invite link state (Tier 3b Post-Quantum X-Wing)
   let inviteUrl = $state('');
 
-  // Composable item editor dialogs
+  // Dialog refs
   let letterDialog: HTMLDialogElement | undefined = $state();
   let refDialog: HTMLDialogElement | undefined = $state();
+  let editRecDialog: HTMLDialogElement | undefined = $state();
+  let deleteRecDialog: HTMLDialogElement | undefined = $state();
+
+  // Letter composer state (create & edit)
+  let editingLetterId = $state<string | null>(null);
   let letterTitle = $state('');
   let letterMarkdown = $state('');
+  let letterIncludeEmail = $state(false);
+  let letterTab = $state<'write' | 'preview'>('write');
   let letterPreviewEl: HTMLElement | undefined = $state();
+
+  // Note / link state (create & edit)
+  let editingRefId = $state<string | null>(null);
   let refTitle = $state('');
   let refUrl = $state('');
   let refNotes = $state('');
   let refSecret = $state('');
   let refIncludeEmail = $state(false);
+
+  // Edit recipient state
+  let editName = $state('');
+  let editEmail = $state('');
+  let editLocale = $state<Locale>('it');
+  let editDelay = $state(0);
+
+  let isE2ee = $derived(
+    Boolean(rec && (rec.security_tier === 'e2ee_passphrase' || rec.security_tier === 'e2ee_invite_xwing')),
+  );
 
   $effect(() => {
     if (letterPreviewEl) {
@@ -91,24 +135,24 @@
     e.preventDefault();
     if (!rec) return;
     error = '';
+    feedback = '';
     try {
       const env = rec.key_envelope as unknown as E2eePassphraseEnvelope;
       unlockedDek = await unwrapDekWithPassphrase(e2eePassphrase, rec.id, env);
-      feedback = locale === 'it' ? 'Chiave E2EE sbloccata in memoria.' : 'E2EE key unlocked in browser memory.';
-    } catch (err) {
-      error = locale === 'it' ? 'Passphrase non valida.' : 'Invalid passphrase.';
+      e2eePassphrase = '';
+      feedback = t(locale, 'envelopeUnlocked');
+    } catch {
+      error = t(locale, 'invalidSecretPhrase');
     }
   }
 
   async function sealXWingEnvelope() {
     if (!rec) return;
     const env = rec.key_envelope as unknown as E2eeXWingEnvelope;
-    if (!env.public_key) {
-      error = locale === 'it' ? 'In attesa che il destinatario accetti l’invito X-Wing.' : 'Waiting for recipient to accept X-Wing invite.';
-      return;
-    }
+    if (!env.public_key) return;
     busy = true;
     error = '';
+    feedback = '';
     try {
       const dek = randomBytes(32);
       const sealed = wrapDekWithXWing(env.public_key, rec.id, dek, env.encrypted_seed_backup);
@@ -117,7 +161,7 @@
         body: JSON.stringify({ key_envelope: sealed }),
       });
       unlockedDek = dek;
-      feedback = locale === 'it' ? 'Busta Post-Quantum X-Wing sigillata! Puoi ora aggiungere contenuti cifrati.' : 'Post-Quantum X-Wing envelope sealed! You can now add encrypted items.';
+      feedback = t(locale, 'envelopeActivated');
       await load();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -137,36 +181,147 @@
     }
   }
 
+  function decodeItem(item: Item): { title: string; payload: Record<string, unknown> } | null {
+    if (!rec) return null;
+    if (!item.is_client_encrypted) {
+      return {
+        title: String(item.title ?? ''),
+        payload: typeof item.payload === 'object' && item.payload !== null ? item.payload : {},
+      };
+    }
+    if (!unlockedDek || typeof item.title !== 'string' || typeof item.payload !== 'string') return null;
+    try {
+      const title = decryptItemField(unlockedDek, rec.id, `${item.id}:title`, item.title);
+      const payload = JSON.parse(decryptItemField(unlockedDek, rec.id, item.id, item.payload)) as Record<string, unknown>;
+      return { title, payload };
+    } catch {
+      return null;
+    }
+  }
+
+  function canEditItem(item: Item): boolean {
+    if (!rec || item.item_type === 'managed_media') return false;
+    if (rec.security_tier === 'silent_link') return true;
+    return isE2ee && Boolean(unlockedDek);
+  }
+
+  function openNewLetter() {
+    editingLetterId = null;
+    letterTitle = '';
+    letterMarkdown = '';
+    letterIncludeEmail = false;
+    letterTab = 'write';
+    letterDialog?.showModal();
+  }
+
+  function openEditLetter(item: Item) {
+    const decoded = decodeItem(item);
+    if (!decoded) return;
+    editingLetterId = item.id;
+    letterTitle = decoded.title;
+    letterMarkdown = String(decoded.payload.markdown ?? '');
+    letterIncludeEmail = Boolean(item.include_in_email);
+    letterTab = 'write';
+    letterDialog?.showModal();
+  }
+
+  function openNewRef() {
+    editingRefId = null;
+    refTitle = '';
+    refUrl = '';
+    refNotes = '';
+    refSecret = '';
+    refIncludeEmail = false;
+    refDialog?.showModal();
+  }
+
+  function openEditRef(item: Item) {
+    const decoded = decodeItem(item);
+    if (!decoded) return;
+    editingRefId = item.id;
+    refTitle = decoded.title;
+    refUrl = String(decoded.payload.url ?? '');
+    refNotes = String(decoded.payload.notes ?? '');
+    refSecret = String(decoded.payload.secret ?? '');
+    refIncludeEmail = Boolean(item.include_in_email);
+    refDialog?.showModal();
+  }
+
+  function openEditRecipient() {
+    if (!rec) return;
+    editName = rec.name;
+    editEmail = rec.email;
+    editLocale = rec.locale;
+    editDelay = rec.delivery_delay_days;
+    editRecDialog?.showModal();
+  }
+
+  async function saveRecipientDetails(e: SubmitEvent) {
+    e.preventDefault();
+    if (!rec) return;
+    busy = true;
+    error = '';
+    try {
+      await apiFetch(`/recipients/${rec.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editName,
+          email: editEmail,
+          locale: editLocale,
+          delivery_delay_days: Number(editDelay) || 0,
+        }),
+      });
+      await closeDialog(editRecDialog);
+      await load();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function saveLetter(e: SubmitEvent) {
     e.preventDefault();
     if (!rec) return;
     busy = true;
     error = '';
     try {
-      const itemId = crypto.randomUUID();
+      const itemId = editingLetterId ?? crypto.randomUUID();
       const payloadObj = { markdown: letterMarkdown };
-      const isE2ee = rec.security_tier === 'e2ee_passphrase' || rec.security_tier === 'e2ee_invite_xwing';
       let title: string = letterTitle;
       let payload: unknown = payloadObj;
 
       if (isE2ee) {
-        if (!unlockedDek) throw new Error(locale === 'it' ? 'Sblocca prima la chiave E2EE.' : 'Unlock the E2EE key first.');
+        if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
         title = encryptItemField(unlockedDek, rec.id, `${itemId}:title`, letterTitle);
         payload = encryptItemField(unlockedDek, rec.id, itemId, JSON.stringify(payloadObj));
       }
 
-      await apiFetch(`/recipients/${rec.id}/items`, {
-        method: 'POST',
-        body: JSON.stringify({
-          id: itemId,
-          item_type: 'letter',
-          title,
-          payload,
-          include_in_email: rec.security_tier === 'silent_link' ? refIncludeEmail : false,
-          split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
-        }),
-      });
-      letterDialog?.close();
+      if (editingLetterId) {
+        await apiFetch(`/recipients/${rec.id}/items/${itemId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            title,
+            payload,
+            include_in_email: rec.security_tier === 'silent_link' ? letterIncludeEmail : false,
+            split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
+          }),
+        });
+      } else {
+        await apiFetch(`/recipients/${rec.id}/items`, {
+          method: 'POST',
+          body: JSON.stringify({
+            id: itemId,
+            item_type: 'letter',
+            title,
+            payload,
+            include_in_email: rec.security_tier === 'silent_link' ? letterIncludeEmail : false,
+            split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
+          }),
+        });
+      }
+      await closeDialog(letterDialog);
+      editingLetterId = null;
       letterTitle = '';
       letterMarkdown = '';
       await load();
@@ -183,30 +338,42 @@
     busy = true;
     error = '';
     try {
-      const itemId = crypto.randomUUID();
+      const itemId = editingRefId ?? crypto.randomUUID();
       const payloadObj = { url: refUrl, notes: refNotes, secret: refSecret };
-      const isE2ee = rec.security_tier === 'e2ee_passphrase' || rec.security_tier === 'e2ee_invite_xwing';
       let title: string = refTitle;
       let payload: unknown = payloadObj;
 
       if (isE2ee) {
-        if (!unlockedDek) throw new Error(locale === 'it' ? 'Sblocca prima la chiave E2EE.' : 'Unlock the E2EE key first.');
+        if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
         title = encryptItemField(unlockedDek, rec.id, `${itemId}:title`, refTitle);
         payload = encryptItemField(unlockedDek, rec.id, itemId, JSON.stringify(payloadObj));
       }
 
-      await apiFetch(`/recipients/${rec.id}/items`, {
-        method: 'POST',
-        body: JSON.stringify({
-          id: itemId,
-          item_type: 'external_ref',
-          title,
-          payload,
-          include_in_email: rec.security_tier === 'silent_link' ? refIncludeEmail : false,
-          split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
-        }),
-      });
-      refDialog?.close();
+      if (editingRefId) {
+        await apiFetch(`/recipients/${rec.id}/items/${itemId}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            title,
+            payload,
+            include_in_email: rec.security_tier === 'silent_link' ? refIncludeEmail : false,
+            split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
+          }),
+        });
+      } else {
+        await apiFetch(`/recipients/${rec.id}/items`, {
+          method: 'POST',
+          body: JSON.stringify({
+            id: itemId,
+            item_type: 'external_ref',
+            title,
+            payload,
+            include_in_email: rec.security_tier === 'silent_link' ? refIncludeEmail : false,
+            split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
+          }),
+        });
+      }
+      await closeDialog(refDialog);
+      editingRefId = null;
       refTitle = '';
       refUrl = '';
       refNotes = '';
@@ -224,18 +391,18 @@
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file || !rec) return;
-    busy = true;
+    uploading = true;
     error = '';
+    feedback = '';
     try {
       const itemId = crypto.randomUUID();
-      const isE2ee = rec.security_tier === 'e2ee_passphrase' || rec.security_tier === 'e2ee_invite_xwing';
       const fd = new FormData();
       fd.append('item_id', itemId);
       fd.append('original_name', file.name);
       fd.append('content_type', file.type || 'application/octet-stream');
 
       if (isE2ee) {
-        if (!unlockedDek) throw new Error(locale === 'it' ? 'Sblocca prima la chiave E2EE.' : 'Unlock the E2EE key first.');
+        if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
         const pt = new Uint8Array(await file.arrayBuffer());
         const encrypted = encryptLsct(unlockedDek, rec.id, itemId, pt);
         fd.append('client_encrypted', 'true');
@@ -250,20 +417,24 @@
       }
 
       await apiFetch(`/recipients/${rec.id}/media`, { method: 'POST', body: fd });
-      feedback = locale === 'it' ? 'File cifrato e salvato.' : 'File encrypted and stored.';
+      feedback = t(locale, 'fileSaved');
       input.value = '';
       await load();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
-      busy = false;
+      uploading = false;
     }
   }
 
   async function removeItem(itemId: string) {
     if (!rec) return;
-    await apiFetch(`/recipients/${rec.id}/items/${itemId}`, { method: 'DELETE' });
-    await load();
+    try {
+      await apiFetch(`/recipients/${rec.id}/items/${itemId}`, { method: 'DELETE' });
+      await load();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
   async function moveItem(index: number, delta: number) {
@@ -281,14 +452,26 @@
 
   async function openPreview() {
     if (!rec) return;
-    const res = await apiFetch<{ token: string }>(`/recipients/${rec.id}/preview-token`, { method: 'POST' });
-    window.open(`/p/${res.token}`, '_blank', 'noopener');
+    try {
+      const res = await apiFetch<{ token: string }>(`/recipients/${rec.id}/preview-token`, { method: 'POST' });
+      window.open(`/p/${res.token}`, '_blank', 'noopener');
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
   }
 
-  async function deleteRecipient() {
-    if (!rec || !confirm(locale === 'it' ? `Eliminare ${rec.name} e tutti i suoi file cifrati?` : `Delete ${rec.name} and all encrypted files?`)) return;
-    await apiFetch(`/recipients/${rec.id}`, { method: 'DELETE' });
-    navigate('/recipients');
+  async function confirmDeleteRecipient() {
+    if (!rec) return;
+    busy = true;
+    try {
+      await apiFetch(`/recipients/${rec.id}`, { method: 'DELETE' });
+      await closeDialog(deleteRecDialog);
+      navigate('/recipients');
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
   }
 
   function displayItemTitle(item: Item): string {
@@ -297,114 +480,265 @@
       try {
         return decryptItemField(unlockedDek, rec.id, `${item.id}:title`, item.title);
       } catch {
-        return '🔒 (Encrypted)';
+        return t(locale, 'protectedContent');
       }
     }
-    return '🔒 (Zero-Knowledge E2EE)';
+    return t(locale, 'protectedContent');
+  }
+
+  function itemPreviewLine(item: Item): string {
+    if (item.item_type === 'managed_media') {
+      return formatBytes(item.plaintext_size);
+    }
+    const decoded = decodeItem(item);
+    if (!decoded) return '';
+    if (item.item_type === 'letter') {
+      return String(decoded.payload.markdown ?? '')
+        .replace(/[#*_`>]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 110);
+    }
+    return String(decoded.payload.url || decoded.payload.notes || '').slice(0, 110);
   }
 </script>
 
 <div class="space-y-5">
-  <button type="button" class="btn btn-secondary" onclick={() => navigate('/recipients')}>
-    ← {t(locale, 'navRecipients')}
+  <button type="button" class="btn btn-ghost btn-sm -ml-2" onclick={() => navigate('/recipients')}>
+    <ArrowLeft size={16} strokeWidth={2} aria-hidden="true" />
+    <span>{t(locale, 'navRecipients')}</span>
   </button>
 
   {#if error}
-    <div role="alert" class="card text-sm" style="border-color: var(--danger); color: var(--danger)">{error}</div>
+    <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
   {/if}
   {#if feedback}
-    <div role="status" class="card text-sm" style="border-color: var(--safe); color: var(--safe)">{feedback}</div>
+    <AlertBanner kind="success" message={feedback} {locale} onDismiss={() => (feedback = '')} />
   {/if}
 
   {#if !rec}
-    <p style="color: var(--ink-muted)">{t(locale, 'loading')}</p>
+    <div class="card py-12 text-center text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</div>
   {:else}
-    <div class="card flex flex-wrap items-center justify-between gap-4">
-      <div>
-        <h1 class="text-2xl font-bold">{rec.name}</h1>
-        <p class="text-sm" style="color: var(--ink-muted)">{rec.email} · <strong>{rec.security_tier}</strong> · +{rec.delivery_delay_days}g</p>
+    {@const tier = formatTier(rec.security_tier, locale)}
+    {@const st = formatRecipientStatus(rec.status, locale)}
+
+    <div class="card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div class="flex items-center gap-4 min-w-0">
+        <span class="avatar w-12 h-12 text-base" aria-hidden="true">{initials(rec.name)}</span>
+        <div class="space-y-1.5 min-w-0">
+          <h1 class="text-xl sm:text-2xl font-bold truncate">{rec.name}</h1>
+          <p class="text-sm truncate" style="color: var(--ink-muted)">{rec.email}</p>
+          <div class="flex flex-wrap items-center gap-2 pt-0.5">
+            <span class="pill pill-accent">{tier.name}</span>
+            <span class="pill pill-neutral">{rec.locale.toUpperCase()}</span>
+            {#if rec.delivery_delay_days > 0}
+              <span class="pill pill-neutral tabular-nums">
+                <Clock size={12} strokeWidth={2} aria-hidden="true" />
+                <span>+{rec.delivery_delay_days}</span>
+              </span>
+            {/if}
+            <span class="pill pill-{st.tone}">{st.label}</span>
+          </div>
+        </div>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <button type="button" class="btn btn-secondary" onclick={openPreview}>👁 {t(locale, 'previewPortal')}</button>
-        <button type="button" class="btn btn-danger" onclick={deleteRecipient}>{t(locale, 'delete')}</button>
+
+      <div class="grid grid-cols-3 sm:flex sm:flex-wrap gap-2 shrink-0">
+        <button type="button" class="btn btn-secondary btn-sm" onclick={openEditRecipient}>
+          <Pencil size={15} strokeWidth={1.9} aria-hidden="true" />
+          <span>{t(locale, 'edit')}</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick={openPreview}>
+          <Eye size={15} strokeWidth={1.9} aria-hidden="true" />
+          <span>{t(locale, 'previewPortal')}</span>
+        </button>
+        <button type="button" class="btn btn-danger-soft btn-sm" onclick={() => deleteRecDialog?.showModal()}>
+          <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
+          <span>{t(locale, 'delete')}</span>
+        </button>
       </div>
     </div>
 
     {#if rec.security_tier === 'split_channel'}
-      <div class="card space-y-2">
-        <label for="t2-b" class="block font-medium text-sm">
-          {locale === 'it'
-            ? 'Inserisci temporaneamente la Metà B per aggiungere o cifrare nuovi elementi (non viene mai salvata sul server):'
-            : 'Temporarily enter Half B to add/encrypt new items (never stored on server):'}
-        </label>
-        <input id="t2-b" type="password" bind:value={splitPartB} placeholder="Half B base64url…" />
+      <div class="card space-y-2.5" style="background-color: var(--surface-elevated)">
+        <label for="t2-b" class="field-label mb-0">{t(locale, 'personalCodeForEdit')}</label>
+        <PasswordInput id="t2-b" {locale} bind:value={splitPartB} placeholder={t(locale, 'personalCodeLabel')} />
       </div>
     {/if}
 
     {#if rec.security_tier === 'e2ee_passphrase' && !unlockedDek}
-      <form class="card space-y-3" onsubmit={unlockE2eeForEditing}>
-        <p class="text-sm font-medium">🔒 {locale === 'it' ? 'Sblocca in locale nel browser per aggiungere elementi E2EE:' : 'Unlock locally in browser to add E2EE items:'}</p>
-        <div class="flex flex-wrap gap-2">
-          <input type="password" class="flex-1 min-w-48" aria-label={t(locale, 'passphrase')} placeholder={t(locale, 'passphrase')} bind:value={e2eePassphrase} required />
-          <button type="submit" class="btn btn-primary">{locale === 'it' ? 'Sblocca in memoria' : 'Unlock in memory'}</button>
+      <form class="card space-y-3" style="background-color: var(--surface-elevated)" onsubmit={unlockE2eeForEditing}>
+        <div class="flex items-center gap-2 text-sm font-semibold">
+          <Lock size={16} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+          <span>{t(locale, 'unlockToEdit')}</span>
+        </div>
+        <div class="flex flex-col sm:flex-row gap-2.5">
+          <div class="flex-1">
+            <PasswordInput
+              id="unlock-edit-phrase"
+              ariaLabel={t(locale, 'secretPhrase')}
+              placeholder={t(locale, 'secretPhrase')}
+              required
+              {locale}
+              bind:value={e2eePassphrase}
+            />
+          </div>
+          <button type="submit" class="btn btn-primary shrink-0">{t(locale, 'unlockEnvelope')}</button>
         </div>
       </form>
     {/if}
 
     {#if rec.security_tier === 'e2ee_invite_xwing'}
-      <div class="card space-y-3">
-        <h2 class="font-semibold">🛡️ Post-Quantum Hybrid X-Wing (ML-KEM-768 + X25519)</h2>
-        {#if !rec.key_envelope.public_key}
-          <p class="text-sm" style="color: var(--ink-muted)">
-            {locale === 'it'
-              ? 'Genera un link d’invito monouso e invialo al destinatario: il suo browser genererà una coppia di chiavi ibride Post-Quantum.'
-              : 'Generate a one-time invite link so the recipient browser generates a Post-Quantum hybrid keypair.'}
-          </p>
-          <button type="button" class="btn btn-primary" onclick={createInviteLink}>{t(locale, 'createInvite')}</button>
+      {#if !rec.key_envelope.public_key}
+        <div class="card space-y-3" style="background-color: var(--surface-elevated)">
+          <div class="flex items-center gap-2 font-semibold">
+            <Mail size={17} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+            <h2>{t(locale, 'inviteCardTitle')}</h2>
+          </div>
+          <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'inviteCardDesc')}</p>
+          <div>
+            <button type="button" class="btn btn-primary btn-sm" onclick={createInviteLink}>{t(locale, 'createInvite')}</button>
+          </div>
           {#if inviteUrl}
-            <div class="p-3 rounded-lg font-mono text-xs break-all" style="background: var(--card-muted)">{inviteUrl}</div>
+            <div class="card-muted flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono text-xs break-all flex-1">{inviteUrl}</span>
+              <CopyButton text={inviteUrl} {locale} />
+            </div>
           {/if}
-        {:else if !rec.key_envelope.wrapped_dek}
-          <p class="text-sm" style="color: var(--safe)">
-            {locale === 'it' ? '✓ Chiave pubblica X-Wing ricevuta! Sigilla la busta per iniziare a caricare contenuti.' : '✓ X-Wing public key received! Seal the envelope to start adding encrypted items.'}
-          </p>
-          <button type="button" class="btn btn-primary" disabled={busy} onclick={sealXWingEnvelope}>
-            {locale === 'it' ? 'Sigilla busta Post-Quantum' : 'Seal Post-Quantum envelope'}
-          </button>
-        {:else}
-          <p class="text-sm" style="color: var(--safe)">✓ {locale === 'it' ? 'Busta X-Wing sigillata (Zero-Knowledge attivo).' : 'X-Wing envelope sealed (Zero-Knowledge active).'}</p>
-        {/if}
-      </div>
+        </div>
+      {:else if !rec.key_envelope.wrapped_dek}
+        <div
+          class="card space-y-3"
+          style="background-color: var(--safe-soft); border-color: color-mix(in oklab, var(--safe) 28%, transparent)"
+        >
+          <div class="flex items-center gap-2 font-semibold" style="color: var(--safe)">
+            <CircleCheck size={17} strokeWidth={2} aria-hidden="true" />
+            <h2>{t(locale, 'inviteReadyTitle')}</h2>
+          </div>
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'inviteReadyDesc')}</p>
+          <div>
+            <button type="button" class="btn btn-safe btn-sm" disabled={busy} onclick={sealXWingEnvelope}>
+              {t(locale, 'activateEnvelope')}
+            </button>
+          </div>
+        </div>
+      {:else if unlockedDek}
+        <AlertBanner kind="success" message={t(locale, 'envelopeActiveNow')} {locale} />
+      {:else}
+        <AlertBanner kind="info" message={t(locale, 'envelopeSealedNote')} {locale} />
+      {/if}
     {/if}
 
-    <div class="flex flex-wrap gap-3">
-      <button type="button" class="btn btn-primary" onclick={() => letterDialog?.showModal()}>+ {t(locale, 'addLetter')}</button>
-      <button type="button" class="btn btn-secondary" onclick={() => refDialog?.showModal()}>+ {t(locale, 'addExternalRef')}</button>
-      <label class="btn btn-secondary cursor-pointer">
-        + {t(locale, 'uploadMedia')}
-        <input type="file" class="visually-hidden" onchange={handleFileUpload} />
+    <!-- Add content toolbar -->
+    <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5">
+      <button type="button" class="btn btn-primary" onclick={openNewLetter}>
+        <Plus size={16} strokeWidth={2} aria-hidden="true" />
+        <FileText size={16} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t(locale, 'addLetter')}</span>
+      </button>
+      <button type="button" class="btn btn-secondary" onclick={openNewRef}>
+        <Plus size={16} strokeWidth={2} aria-hidden="true" />
+        <Link2 size={16} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t(locale, 'addExternalRef')}</span>
+      </button>
+      <label class="btn btn-secondary col-span-2 sm:col-span-1 {uploading ? 'opacity-60 pointer-events-none' : ''}">
+        <Upload size={16} strokeWidth={1.8} aria-hidden="true" />
+        <span>{uploading ? t(locale, 'uploading') : t(locale, 'uploadMedia')}</span>
+        <input type="file" class="visually-hidden" disabled={uploading} onchange={handleFileUpload} />
       </label>
     </div>
 
-    <div class="space-y-3">
+    <!-- Envelope items -->
+    <div class="{items.length > 0 ? 'grid gap-3 2xl:grid-cols-2' : 'space-y-3'}">
       {#if items.length === 0}
-        <p class="text-sm" style="color: var(--ink-muted)">{locale === 'it' ? 'La busta è ancora vuota.' : 'This envelope is empty.'}</p>
+        <div class="card empty-state py-10">
+          <div
+            class="inline-flex h-12 w-12 items-center justify-center rounded-2xl"
+            style="background-color: var(--card-muted); color: var(--ink-muted)"
+            aria-hidden="true"
+          >
+            <FileText size={22} strokeWidth={1.7} />
+          </div>
+          <h2 class="text-base font-bold">{t(locale, 'emptyEnvelopeTitle')}</h2>
+          <p class="text-sm max-w-sm" style="color: var(--ink-muted)">{t(locale, 'emptyEnvelopeDesc')}</p>
+        </div>
       {:else}
         {#each items as item, idx}
-          <div class="card flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <span class="text-xs uppercase font-semibold tracking-wide" style="color: var(--ink-muted)">
-                {item.item_type} {item.is_client_encrypted ? '· 🔒 E2EE' : ''}
+          {@const preview = itemPreviewLine(item)}
+          <div class="card p-4 sm:p-5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
+            <div class="flex items-start gap-3.5 min-w-0 flex-1">
+              <span
+                class="inline-flex h-10 w-10 items-center justify-center rounded-xl shrink-0"
+                style="background-color: var(--card-muted); color: var(--accent)"
+                aria-hidden="true"
+              >
+                {#if item.item_type === 'letter'}
+                  <FileText size={18} strokeWidth={1.8} />
+                {:else if item.item_type === 'external_ref'}
+                  <Link2 size={18} strokeWidth={1.8} />
+                {:else if item.content_type?.startsWith('image/')}
+                  <Image size={18} strokeWidth={1.8} />
+                {:else}
+                  <Archive size={18} strokeWidth={1.8} />
+                {/if}
               </span>
-              <h3 class="font-semibold">{displayItemTitle(item)}</h3>
-              {#if item.item_type === 'managed_media'}
-                <p class="text-xs" style="color: var(--ink-muted)">{item.content_type} · {formatBytes(item.plaintext_size)}</p>
-              {/if}
+              <div class="min-w-0 space-y-0.5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-xs font-semibold" style="color: var(--ink-muted)">{formatItemType(item.item_type, locale)}</span>
+                  {#if item.is_client_encrypted && !unlockedDek}
+                    <span class="pill pill-neutral py-0 px-2 text-[0.7rem]">
+                      <Lock size={11} strokeWidth={2} aria-hidden="true" />
+                      <span>{t(locale, 'protectedContent')}</span>
+                    </span>
+                  {/if}
+                </div>
+                <h3 class="font-semibold text-base truncate">{displayItemTitle(item)}</h3>
+                {#if preview}
+                  <p class="text-xs truncate" style="color: var(--ink-muted)">{preview}</p>
+                {/if}
+              </div>
             </div>
-            <div class="flex gap-2">
-              <button type="button" class="btn btn-secondary" aria-label="Move up" disabled={idx === 0} onclick={() => moveItem(idx, -1)}>↑</button>
-              <button type="button" class="btn btn-secondary" aria-label="Move down" disabled={idx === items.length - 1} onclick={() => moveItem(idx, 1)}>↓</button>
-              <button type="button" class="btn btn-danger" onclick={() => removeItem(item.id)}>{t(locale, 'delete')}</button>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              {#if canEditItem(item)}
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-icon"
+                  aria-label={t(locale, 'edit')}
+                  title={t(locale, 'edit')}
+                  onclick={() => (item.item_type === 'letter' ? openEditLetter(item) : openEditRef(item))}
+                >
+                  <Pencil size={15} strokeWidth={1.9} aria-hidden="true" />
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="btn btn-ghost btn-icon"
+                aria-label={t(locale, 'moveUp')}
+                title={t(locale, 'moveUp')}
+                disabled={idx === 0}
+                onclick={() => moveItem(idx, -1)}
+              >
+                <ArrowUp size={16} strokeWidth={1.9} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="btn btn-ghost btn-icon"
+                aria-label={t(locale, 'moveDown')}
+                title={t(locale, 'moveDown')}
+                disabled={idx === items.length - 1}
+                onclick={() => moveItem(idx, 1)}
+              >
+                <ArrowDown size={16} strokeWidth={1.9} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="btn btn-danger-soft btn-icon"
+                aria-label={t(locale, 'delete')}
+                title={t(locale, 'delete')}
+                onclick={() => removeItem(item.id)}
+              >
+                <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
+              </button>
             </div>
           </div>
         {/each}
@@ -413,53 +747,200 @@
   {/if}
 </div>
 
-<dialog bind:this={letterDialog} aria-labelledby="letter-dlg-title">
-  <h1 id="letter-dlg-title" class="text-xl font-bold mb-3">{t(locale, 'addLetter')}</h1>
+<!-- Letter Composer Dialog -->
+<dialog bind:this={letterDialog} use:modalDialog class="dialog-editor" aria-labelledby="letter-dlg-title">
+  <div class="flex items-start justify-between gap-3 mb-4">
+    <h1 id="letter-dlg-title" class="text-xl font-bold">
+      {editingLetterId ? t(locale, 'editLetter') : t(locale, 'newLetter')}
+    </h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(letterDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
   <form class="space-y-4" onsubmit={saveLetter}>
     <div>
-      <label for="lt-title" class="block font-medium mb-1">{locale === 'it' ? 'Titolo' : 'Title'}</label>
+      <label for="lt-title" class="field-label">{t(locale, 'title')}</label>
       <input id="lt-title" type="text" required bind:value={letterTitle} />
     </div>
-    <div>
-      <label for="lt-md" class="block font-medium mb-1">Markdown</label>
-      <textarea id="lt-md" rows="6" required bind:value={letterMarkdown}></textarea>
+
+    <div class="space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <div class="seg-toggle lg:hidden" role="group" aria-label={t(locale, 'writeTab')}>
+          <button type="button" class="seg-btn" aria-pressed={letterTab === 'write'} onclick={() => (letterTab = 'write')}>
+            {t(locale, 'writeTab')}
+          </button>
+          <button type="button" class="seg-btn" aria-pressed={letterTab === 'preview'} onclick={() => (letterTab = 'preview')}>
+            {t(locale, 'previewTab')}
+          </button>
+        </div>
+        <span class="text-xs hidden sm:inline" style="color: var(--ink-muted)">{t(locale, 'markdownHint')}</span>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2 lg:gap-5">
+        <div class="{letterTab === 'write' ? 'block' : 'hidden lg:block'} space-y-1.5">
+          <label for="lt-md" class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'writeTab')}</label>
+          <textarea
+            id="lt-md"
+            rows="11"
+            placeholder={t(locale, 'letterPlaceholder')}
+            required
+            bind:value={letterMarkdown}
+          ></textarea>
+        </div>
+
+        <div class="{letterTab === 'preview' ? 'block' : 'hidden lg:block'} space-y-1.5">
+          <span class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'previewTab')}</span>
+          <div
+            class="rounded-2xl border p-5 min-h-[16.5rem] lg:h-[calc(100%-1.5rem)] lg:max-h-[26rem] overflow-y-auto prose-letter prose-editorial"
+            style="border-color: var(--border); background-color: var(--surface-elevated)"
+            bind:this={letterPreviewEl}
+          ></div>
+        </div>
+      </div>
     </div>
-    <div class="p-3 rounded-lg border text-sm prose-letter" style="border-color: var(--border); background: var(--surface)" bind:this={letterPreviewEl}></div>
-    <div class="flex justify-end gap-2">
-      <button type="button" class="btn btn-secondary" onclick={() => letterDialog?.close()}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-primary" disabled={busy}>{t(locale, 'save')}</button>
+
+    {#if rec?.security_tier === 'silent_link'}
+      <label class="flex items-start gap-2.5 text-sm cursor-pointer">
+        <input type="checkbox" class="mt-0.5" bind:checked={letterIncludeEmail} />
+        <span>
+          <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
+          <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
+        </span>
+      </label>
+    {/if}
+
+    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(letterDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
+        {busy ? t(locale, 'saving') : t(locale, 'save')}
+      </button>
     </div>
   </form>
 </dialog>
 
-<dialog bind:this={refDialog} aria-labelledby="ref-dlg-title">
-  <h1 id="ref-dlg-title" class="text-xl font-bold mb-3">{t(locale, 'addExternalRef')}</h1>
-  <form class="space-y-3" onsubmit={saveExternalRef}>
+<!-- Note / Link Dialog -->
+<dialog bind:this={refDialog} use:modalDialog aria-labelledby="ref-dlg-title">
+  <div class="flex items-start justify-between gap-3 mb-4">
+    <h1 id="ref-dlg-title" class="text-xl font-bold">
+      {editingRefId ? t(locale, 'editNote') : t(locale, 'newNote')}
+    </h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(refDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <form class="space-y-4" onsubmit={saveExternalRef}>
     <div>
-      <label for="rf-title" class="block font-medium mb-1">{locale === 'it' ? 'Titolo' : 'Title'}</label>
-      <input id="rf-title" type="text" required bind:value={refTitle} placeholder="es. Foto su ownCloud / Chiavetta cassaforte" />
+      <label for="rf-title" class="field-label">{t(locale, 'title')}</label>
+      <input id="rf-title" type="text" required bind:value={refTitle} placeholder="es. Archivio foto / Cassaforte" />
     </div>
     <div>
-      <label for="rf-url" class="block font-medium mb-1">URL (opzionale)</label>
-      <input id="rf-url" type="url" bind:value={refUrl} placeholder="https://..." />
+      <label for="rf-url" class="field-label">{t(locale, 'urlOptional')}</label>
+      <input id="rf-url" type="url" autocorrect="off" autocapitalize="none" bind:value={refUrl} placeholder="https://…" />
     </div>
     <div>
-      <label for="rf-notes" class="block font-medium mb-1">{locale === 'it' ? 'Istruzioni' : 'Instructions'}</label>
-      <textarea id="rf-notes" rows="3" bind:value={refNotes}></textarea>
+      <label for="rf-notes" class="field-label">{t(locale, 'notesLabel')}</label>
+      <textarea id="rf-notes" rows="4" bind:value={refNotes}></textarea>
     </div>
     <div>
-      <label for="rf-sec" class="block font-medium mb-1">{locale === 'it' ? 'Credenziale / codice (cifrato)' : 'Credential / code (encrypted)'}</label>
-      <input id="rf-sec" type="text" bind:value={refSecret} />
+      <label for="rf-sec" class="field-label">{t(locale, 'secretOptional')}</label>
+      <PasswordInput id="rf-sec" {locale} bind:value={refSecret} />
     </div>
     {#if rec?.security_tier === 'silent_link'}
-      <label class="flex items-center gap-2 text-sm">
-        <input type="checkbox" bind:checked={refIncludeEmail} />
-        {locale === 'it' ? 'Includi nel corpo email (solo Tier 1 — valuta i rischi)' : 'Include in email body (Tier 1 only — review risks)'}
+      <label class="flex items-start gap-2.5 text-sm cursor-pointer">
+        <input type="checkbox" class="mt-0.5" bind:checked={refIncludeEmail} />
+        <span>
+          <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
+          <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
+        </span>
       </label>
     {/if}
-    <div class="flex justify-end gap-2 pt-2">
-      <button type="button" class="btn btn-secondary" onclick={() => refDialog?.close()}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-primary" disabled={busy}>{t(locale, 'save')}</button>
+    <div class="flex justify-end gap-2.5 pt-2">
+      <button type="button" class="btn btn-secondary" onclick={() => closeDialog(refDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary" disabled={busy}>
+        {busy ? t(locale, 'saving') : t(locale, 'save')}
+      </button>
     </div>
   </form>
+</dialog>
+
+<!-- Edit Recipient Dialog -->
+<dialog bind:this={editRecDialog} use:modalDialog aria-labelledby="edit-rec-title">
+  <div class="flex items-start justify-between gap-3 mb-4">
+    <h1 id="edit-rec-title" class="text-xl font-bold">{t(locale, 'editRecipient')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(editRecDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <form class="space-y-4" onsubmit={saveRecipientDetails}>
+    <div>
+      <label for="er-name" class="field-label">{t(locale, 'recipientName')}</label>
+      <input id="er-name" type="text" required bind:value={editName} />
+    </div>
+    <div>
+      <label for="er-email" class="field-label">{t(locale, 'recipientEmail')}</label>
+      <input id="er-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={editEmail} />
+    </div>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <div>
+        <label for="er-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
+        <select id="er-locale" bind:value={editLocale}>
+          <option value="it">Italiano</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+      <div>
+        <label for="er-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
+        <input id="er-delay" type="number" min="0" max="365" bind:value={editDelay} />
+      </div>
+    </div>
+    <div class="flex justify-end gap-2.5 pt-2">
+      <button type="button" class="btn btn-secondary" onclick={() => closeDialog(editRecDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary" disabled={busy}>
+        {busy ? t(locale, 'saving') : t(locale, 'save')}
+      </button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Delete Recipient Confirm Dialog -->
+<dialog bind:this={deleteRecDialog} use:modalDialog aria-labelledby="del-rec-title">
+  <div class="flex items-start justify-between gap-3 mb-3">
+    <h1 id="del-rec-title" class="text-xl font-bold">{t(locale, 'deleteRecipientTitle')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(deleteRecDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+  <p class="text-sm mb-6" style="color: var(--ink-muted)">
+    {#if rec}<strong>{rec.name}</strong> — {/if}{t(locale, 'deleteRecipientDesc')}
+  </p>
+  <div class="flex justify-end gap-2.5">
+    <button type="button" class="btn btn-secondary" onclick={() => closeDialog(deleteRecDialog)}>{t(locale, 'cancel')}</button>
+    <button type="button" class="btn btn-danger" disabled={busy} onclick={confirmDeleteRecipient}>
+      <Trash2 size={16} strokeWidth={1.9} aria-hidden="true" />
+      <span>{t(locale, 'delete')}</span>
+    </button>
+  </div>
 </dialog>

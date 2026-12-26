@@ -1,5 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import {
+    Feather,
+    HeartPulse,
+    LogOut,
+    Play,
+    Settings,
+    ShieldCheck,
+    Users,
+  } from 'lucide-svelte';
   import { apiFetch, setCsrfToken } from './lib/api';
   import { applyHtmlLang, t, type Locale } from './lib/i18n';
   import SetupView from './views/SetupView.svelte';
@@ -15,17 +24,35 @@
   import InviteView from './views/InviteView.svelte';
   import QuickCheckinView from './views/QuickCheckinView.svelte';
 
-  let path = $state(typeof window !== 'undefined' ? window.location.pathname : '/');
+  export interface OwnerInfo {
+    username: string;
+    email: string;
+    simulation_email: string;
+    totp_enabled: boolean;
+    recovery_codes_remaining: number;
+    locale: Locale;
+  }
+
+  let urlPath = $state(typeof window !== 'undefined' ? window.location.pathname : '/');
+  let urlSearch = $state(typeof window !== 'undefined' ? window.location.search : '');
   let locale = $state<Locale>('it');
   let loading = $state(true);
   let initialized = $state(false);
   let authenticated = $state(false);
   let totpRequired = $state(false);
-  let totpEnabled = $state(false);
+  let owner = $state<OwnerInfo | null>(null);
 
-  function navigate(nextPath: string) {
-    window.history.pushState({}, '', nextPath);
-    path = nextPath;
+  function navigate(next: string) {
+    const u = new URL(next, window.location.origin);
+    window.history.pushState({}, '', u.pathname + u.search);
+    urlPath = u.pathname;
+    urlSearch = u.search;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function changeLocale(next: Locale) {
+    locale = next;
+    applyHtmlLang(next);
   }
 
   async function refreshStatus() {
@@ -36,12 +63,12 @@
         totp_required?: boolean;
         csrf_token?: string;
         locale: Locale;
-        owner?: { totp_enabled: boolean };
+        owner?: OwnerInfo;
       }>('/auth/status');
       initialized = st.initialized;
       authenticated = st.authenticated;
       totpRequired = Boolean(st.totp_required);
-      totpEnabled = Boolean(st.owner?.totp_enabled);
+      owner = st.owner ?? null;
       if (st.csrf_token) setCsrfToken(st.csrf_token);
       locale = st.locale || 'it';
       applyHtmlLang(locale);
@@ -54,12 +81,14 @@
     await apiFetch('/auth/logout', { method: 'POST' });
     setCsrfToken(null);
     authenticated = false;
+    owner = null;
     navigate('/');
   }
 
   onMount(() => {
     const onPop = () => {
-      path = window.location.pathname;
+      urlPath = window.location.pathname;
+      urlSearch = window.location.search;
     };
     window.addEventListener('popstate', onPop);
     void refreshStatus();
@@ -67,11 +96,25 @@
   });
 
   // Public token-based routes bypass admin login
-  let portalMatch = $derived(path.match(/^\/p\/([^/]+)$/));
-  let guardianMatch = $derived(path.match(/^\/g\/([^/]+)$/));
-  let inviteMatch = $derived(path.match(/^\/invite\/([^/]+)$/));
-  let checkinMatch = $derived(path.match(/^\/checkin\/([^/]+)$/));
-  let recipientEditMatch = $derived(path.match(/^\/recipients\/([^/]+)$/));
+  let portalMatch = $derived(urlPath.match(/^\/p\/([^/]+)$/));
+  let guardianMatch = $derived(urlPath.match(/^\/g\/([^/]+)$/));
+  let inviteMatch = $derived(urlPath.match(/^\/invite\/([^/]+)$/));
+  let checkinMatch = $derived(urlPath.match(/^\/checkin\/([^/]+)$/));
+  let recipientEditMatch = $derived(urlPath.match(/^\/recipients\/([^/]+)$/));
+  let settingsTab = $derived(new URLSearchParams(urlSearch).get('tab') || 'timing');
+
+  let navItems = $derived([
+    { p: '/', label: t(locale, 'navDashboard'), active: urlPath === '/', icon: ShieldCheck },
+    {
+      p: '/recipients',
+      label: t(locale, 'navRecipients'),
+      active: urlPath === '/recipients' || Boolean(recipientEditMatch),
+      icon: Users,
+    },
+    { p: '/heartbeats', label: t(locale, 'navHeartbeats'), active: urlPath === '/heartbeats', icon: HeartPulse },
+    { p: '/simulation', label: t(locale, 'navSimulation'), active: urlPath === '/simulation', icon: Play },
+    { p: '/settings', label: t(locale, 'navSettings'), active: urlPath === '/settings', icon: Settings },
+  ]);
 </script>
 
 {#if portalMatch}
@@ -83,69 +126,163 @@
 {:else if checkinMatch}
   <QuickCheckinView token={checkinMatch[1]} {locale} />
 {:else if loading}
-  <main class="max-w-lg mx-auto py-16 text-center" style="color: var(--ink-muted)">{t(locale, 'loading')}</main>
+  <main class="min-h-dvh flex flex-col items-center justify-center px-4 gap-3">
+    <div class="brand-mark w-11 h-11 rounded-2xl">
+      <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
+    </div>
+    <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</p>
+  </main>
 {:else if !initialized}
   <SetupView bind:locale onComplete={refreshStatus} />
 {:else if !authenticated}
-  <LoginView {locale} {totpRequired} onLogin={refreshStatus} />
+  <LoginView {locale} {totpRequired} onLocaleChange={changeLocale} onLogin={refreshStatus} />
 {:else}
-  <header class="border-b" style="background: var(--card); border-color: var(--border)">
-    <div class="max-w-5xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-4">
-        <button type="button" class="text-xl font-bold tracking-tight cursor-pointer" onclick={() => navigate('/')}>
-          {t(locale, 'brand')}
+  <div class="app-shell">
+    <!-- Desktop sticky full-height sidebar -->
+    <aside class="app-sidebar">
+      <div class="space-y-6">
+        <button
+          type="button"
+          class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight cursor-pointer bg-transparent border-0 px-2 py-1 rounded-xl"
+          style="color: var(--ink)"
+          onclick={() => navigate('/')}
+        >
+          <span class="brand-mark">
+            <Feather size={18} strokeWidth={1.9} aria-hidden="true" />
+          </span>
+          <span>{t(locale, 'brand')}</span>
         </button>
-        <nav aria-label="Primary" class="flex flex-wrap gap-2 text-sm">
-          {#each [
-            { p: '/', label: t(locale, 'navDashboard') },
-            { p: '/recipients', label: t(locale, 'navRecipients') },
-            { p: '/heartbeats', label: t(locale, 'navHeartbeats') },
-            { p: '/simulation', label: t(locale, 'navSimulation') },
-            { p: '/settings', label: t(locale, 'navSettings') },
-          ] as item}
+
+        <nav aria-label="Primary" class="space-y-1">
+          {#each navItems as item}
+            {@const Icon = item.icon}
             <button
               type="button"
-              class="px-3 py-1.5 rounded-lg cursor-pointer font-medium"
-              style="background: {path === item.p || (item.p === '/recipients' && recipientEditMatch) ? 'var(--card-muted)' : 'transparent'}"
+              class="sidebar-link"
+              aria-current={item.active ? 'page' : undefined}
               onclick={() => navigate(item.p)}
             >
-              {item.label}
+              <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+              <span>{item.label}</span>
             </button>
           {/each}
         </nav>
       </div>
-      <div class="flex items-center gap-2">
-        <button
-          type="button"
-          class="px-2.5 py-1 text-xs rounded border cursor-pointer"
-          style="border-color: var(--border)"
-          onclick={() => {
-            locale = locale === 'it' ? 'en' : 'it';
-            applyHtmlLang(locale);
-          }}
-        >
-          {locale.toUpperCase()}
-        </button>
-        <button type="button" class="text-sm px-3 py-1.5 rounded-lg cursor-pointer border" style="border-color: var(--border)" onclick={logout}>
-          {t(locale, 'logout')}
+
+      <div class="space-y-3 pt-4 border-t" style="border-color: var(--border)">
+        <div class="flex items-center justify-between gap-2 px-1">
+          {#if owner?.username}
+            <span class="text-xs font-semibold truncate" style="color: var(--ink-muted)">{owner.username}</span>
+          {/if}
+          <div class="seg-toggle shrink-0" role="group" aria-label={t(locale, 'language')}>
+            <button
+              type="button"
+              class="seg-btn"
+              aria-pressed={locale === 'it'}
+              onclick={() => changeLocale('it')}
+            >
+              IT
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              aria-pressed={locale === 'en'}
+              onclick={() => changeLocale('en')}
+            >
+              EN
+            </button>
+          </div>
+        </div>
+
+        <button type="button" class="sidebar-link" onclick={logout}>
+          <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
+          <span>{t(locale, 'logout')}</span>
         </button>
       </div>
-    </div>
-  </header>
+    </aside>
 
-  <main class="max-w-5xl mx-auto px-4 py-8">
-    {#if recipientEditMatch}
-      <RecipientEditorView {locale} recipientId={recipientEditMatch[1]} {navigate} />
-    {:else if path === '/recipients'}
-      <RecipientsView {locale} {navigate} />
-    {:else if path === '/heartbeats'}
-      <HeartbeatsView {locale} />
-    {:else if path === '/simulation'}
-      <SimulationView {locale} />
-    {:else if path === '/settings'}
-      <SettingsView {locale} />
-    {:else}
-      <DashboardView {locale} {navigate} {totpEnabled} />
-    {/if}
-  </main>
+    <!-- Mobile/tablet compact topbar -->
+    <header class="mobile-topbar">
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 text-base font-bold tracking-tight cursor-pointer bg-transparent border-0 p-1 rounded-xl shrink-0"
+        style="color: var(--ink)"
+        onclick={() => navigate('/')}
+      >
+        <span class="brand-mark w-8 h-8 rounded-lg">
+          <Feather size={16} strokeWidth={1.9} aria-hidden="true" />
+        </span>
+        <span>{t(locale, 'brand')}</span>
+      </button>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <div class="seg-toggle" role="group" aria-label={t(locale, 'language')}>
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={locale === 'it'}
+            onclick={() => changeLocale('it')}
+          >
+            IT
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            aria-pressed={locale === 'en'}
+            onclick={() => changeLocale('en')}
+          >
+            EN
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon"
+          aria-label={t(locale, 'logout')}
+          title={t(locale, 'logout')}
+          onclick={logout}
+        >
+          <LogOut size={18} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      </div>
+    </header>
+
+    <!-- Full-width main workspace -->
+    <main class="app-main">
+      {#if recipientEditMatch}
+        <RecipientEditorView {locale} recipientId={recipientEditMatch[1]} {navigate} />
+      {:else if urlPath === '/recipients'}
+        <RecipientsView {locale} {navigate} />
+      {:else if urlPath === '/heartbeats'}
+        <HeartbeatsView {locale} />
+      {:else if urlPath === '/simulation'}
+        <SimulationView {locale} />
+      {:else if urlPath === '/settings'}
+        <SettingsView
+          {locale}
+          initialTab={settingsTab}
+          {owner}
+          onAuthChange={refreshStatus}
+        />
+      {:else}
+        <DashboardView {locale} {navigate} totpEnabled={Boolean(owner?.totp_enabled)} />
+      {/if}
+    </main>
+
+    <!-- Mobile/tablet fixed bottom tab navigation -->
+    <nav aria-label="Mobile navigation" class="mobile-bottom-nav">
+      {#each navItems as item}
+        {@const Icon = item.icon}
+        <button
+          type="button"
+          class="bottom-nav-item"
+          aria-current={item.active ? 'page' : undefined}
+          onclick={() => navigate(item.p)}
+        >
+          <Icon size={19} strokeWidth={item.active ? 2.1 : 1.75} aria-hidden="true" />
+          <span>{item.label}</span>
+        </button>
+      {/each}
+    </nav>
+  </div>
 {/if}
