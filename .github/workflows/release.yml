@@ -100,7 +100,7 @@ jobs:
           push-to-registry: true
 
       - name: Scan published image with Trivy (table)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/taoshan98/lascito@${{ steps.build.outputs.digest }}
           format: table
@@ -109,13 +109,14 @@ jobs:
           exit-code: '0'
 
       - name: Scan published image with Trivy (SARIF)
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/taoshan98/lascito@${{ steps.build.outputs.digest }}
           format: sarif
           output: trivy-results.sarif
           severity: CRITICAL,HIGH
           ignore-unfixed: true
+          exit-code: '0'
 
       - name: Upload Trivy SARIF (public repositories)
         if: github.event.repository.private == false
