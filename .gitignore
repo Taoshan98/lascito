@@ -22,3 +22,6 @@ Cargo.lock.bak
 .idea/
 .DS_Store
 *.log
+
+# Local-only documentation (not tracked in Git)
+/docs/
