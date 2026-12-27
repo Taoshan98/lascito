@@ -127,6 +127,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/totp/confirm", post(auth::totp_confirm))
         .route("/auth/totp/disable", post(auth::totp_disable))
         .route("/auth/change-password", post(auth::change_password))
+        .route("/auth/profile", put(auth::update_profile))
         .route("/auth/emergency-unlock", post(auth::emergency_unlock))
         // Switch & Audit
         .route("/switch", get(switch::get_switch))

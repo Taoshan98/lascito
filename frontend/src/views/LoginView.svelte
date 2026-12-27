@@ -3,7 +3,7 @@
   import AlertBanner from '../components/AlertBanner.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
-  import { t, type Locale } from '../lib/i18n';
+  import { SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
 
   let {
     locale,
@@ -55,9 +55,18 @@
         </span>
         <span>{t(locale, 'brand')}</span>
       </div>
-      <div class="seg-toggle" role="group" aria-label={t(locale, 'language')}>
-        <button type="button" class="seg-btn" aria-pressed={locale === 'it'} onclick={() => onLocaleChange('it')}>IT</button>
-        <button type="button" class="seg-btn" aria-pressed={locale === 'en'} onclick={() => onLocaleChange('en')}>EN</button>
+      <div class="w-36">
+        <label for="login-lang" class="visually-hidden">{t(locale, 'language')}</label>
+        <select
+          id="login-lang"
+          aria-label={t(locale, 'language')}
+          value={locale}
+          onchange={(e) => onLocaleChange((e.currentTarget as HTMLSelectElement).value as Locale)}
+        >
+          {#each SUPPORTED_LOCALES as item}
+            <option value={item.code}>{item.nativeName}</option>
+          {/each}
+        </select>
       </div>
     </div>
 
@@ -102,18 +111,21 @@
         {#if totpRequired}
           <div>
             <label for="login-totp" class="field-label">{t(locale, 'totpCode')}</label>
+            <p id="login-totp-hint" class="field-hint mb-1.5 mt-0">{t(locale, 'totpFormatHint')}</p>
             <input
               id="login-totp"
               name="totp_code"
               type="text"
               inputmode="numeric"
               autocomplete="one-time-code"
-              pattern="\d{6}"
-              maxlength="6"
+              pattern={"[0-9]{6}"}
+              maxlength="12"
               placeholder="000000"
-              class="tabular-nums tracking-widest text-center text-lg"
+              aria-describedby="login-totp-hint"
+              class="tabular-nums tracking-widest text-center text-lg font-mono"
               required
               bind:value={totpCode}
+              oninput={() => (totpCode = totpCode.replace(/\D/g, '').slice(0, 6))}
             />
           </div>
         {/if}

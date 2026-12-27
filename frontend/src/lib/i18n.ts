@@ -1,5 +1,39 @@
 export type Locale = 'it' | 'en';
 
+export const SUPPORTED_LOCALES: ReadonlyArray<{ code: Locale; nativeName: string }> = [
+  { code: 'it', nativeName: 'Italiano' },
+  { code: 'en', nativeName: 'English' },
+];
+
+const LOCALE_STORAGE_KEY = 'lascito_locale';
+
+function isSupportedLocale(value: string | null | undefined): value is Locale {
+  return SUPPORTED_LOCALES.some((item) => item.code === value);
+}
+
+export function detectBrowserLocale(): Locale {
+  if (typeof navigator === 'undefined') return 'en';
+  const candidates =
+    Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : [navigator.language];
+  for (const raw of candidates) {
+    const base = raw?.split('-')[0]?.toLowerCase();
+    if (isSupportedLocale(base)) return base;
+  }
+  return 'en';
+}
+
+export function getInitialLocale(): Locale {
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem(LOCALE_STORAGE_KEY) : null;
+    if (isSupportedLocale(stored)) return stored;
+  } catch {
+    // ignore storage errors
+  }
+  return detectBrowserLocale();
+}
+
 export const dict = {
   it: {
     brand: 'Lascito',
@@ -36,7 +70,14 @@ export const dict = {
     showPassword: 'Mostra password',
     hidePassword: 'Nascondi password',
     totpCode: 'Codice di verifica (6 cifre)',
+    totpFormatHint: 'Inserisci le 6 cifre numeriche dell’app di autenticazione (spazi ignorati).',
     language: 'Lingua',
+    languageHint: 'All’avvio iniziale viene rilevata automaticamente dal browser.',
+    tabProfile: 'Profilo',
+    profileTitle: 'Profilo e preferenze',
+    profileDesc: 'Gestisci i tuoi recapiti principali e la lingua dell’interfaccia.',
+    profileSaved: 'Profilo e lingua aggiornati.',
+    openProfile: 'Apri profilo',
     createAccount: 'Crea account',
     loginTitle: 'Accedi a Lascito',
     loginBtn: 'Accedi',
@@ -345,7 +386,14 @@ export const dict = {
     showPassword: 'Show password',
     hidePassword: 'Hide password',
     totpCode: 'Verification code (6 digits)',
+    totpFormatHint: 'Enter the 6 digits from your authenticator app (spaces are ignored).',
     language: 'Language',
+    languageHint: 'Detected automatically from your browser on first visit.',
+    tabProfile: 'Profile',
+    profileTitle: 'Profile & preferences',
+    profileDesc: 'Manage your contact addresses and interface language.',
+    profileSaved: 'Profile and language updated.',
+    openProfile: 'Open profile',
     createAccount: 'Create account',
     loginTitle: 'Sign in to Lascito',
     loginBtn: 'Sign in',
@@ -630,5 +678,12 @@ export function t(locale: Locale, key: DictKey): string {
 export function applyHtmlLang(locale: Locale): void {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    }
+  } catch {
+    // ignore storage errors
   }
 }

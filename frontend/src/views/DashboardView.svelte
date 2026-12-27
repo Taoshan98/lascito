@@ -406,60 +406,65 @@
   {/if}
 </div>
 
-<dialog bind:this={unlockDialog} {@attach modalDialog()} aria-labelledby="unlock-title">
-  <div class="flex items-start justify-between gap-3 mb-3">
-    <h1 id="unlock-title" class="text-xl font-bold">{t(locale, 'emergencyUnlock')}</h1>
+<dialog bind:this={unlockDialog} {@attach modalDialog()} class="dialog-compact" aria-labelledby="unlock-title">
+  <div class="dialog-header">
+    <h1 id="unlock-title" class="text-lg sm:text-xl font-bold">{t(locale, 'emergencyUnlock')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(unlockDialog)}
     >
       <X size={18} strokeWidth={2} aria-hidden="true" />
     </button>
   </div>
-  <p class="text-sm mb-5" style="color: var(--ink-muted)">{t(locale, 'lockedBanner')}</p>
 
-  {#if unlockError}
-    <div class="mb-4">
-      <AlertBanner kind="error" message={unlockError} {locale} onDismiss={() => (unlockError = '')} />
-    </div>
-  {/if}
+  <form class="dialog-form" onsubmit={submitEmergencyUnlock}>
+    <div class="dialog-body space-y-4">
+      <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'lockedBanner')}</p>
 
-  <form class="space-y-4" onsubmit={submitEmergencyUnlock}>
-    <div>
-      <label for="rec-code" class="field-label">{t(locale, 'recoveryCode')}</label>
-      <input
-        id="rec-code"
-        type="text"
-        autocorrect="off"
-        autocapitalize="characters"
-        spellcheck="false"
-        placeholder="XXXX-XXXX-XXXX"
-        required
-        bind:value={recoveryCode}
-      />
-    </div>
-    {#if totpEnabled}
-      <div>
-        <label for="unlock-totp" class="field-label">{t(locale, 'totpCode')}</label>
-        <input
-          id="unlock-totp"
-          type="text"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="\d{6}"
-          maxlength="6"
-          placeholder="000000"
-          class="tabular-nums tracking-widest text-center"
-          required
-          bind:value={totpCode}
-        />
+      {#if unlockError}
+        <AlertBanner kind="error" message={unlockError} {locale} onDismiss={() => (unlockError = '')} />
+      {/if}
+
+      <div class="grid gap-4 {totpEnabled ? 'sm:grid-cols-2' : ''}">
+        <div>
+          <label for="rec-code" class="field-label">{t(locale, 'recoveryCode')}</label>
+          <input
+            id="rec-code"
+            type="text"
+            autocorrect="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            placeholder="XXXX-XXXX-XXXX"
+            required
+            bind:value={recoveryCode}
+          />
+        </div>
+        {#if totpEnabled}
+          <div>
+            <label for="unlock-totp" class="field-label">{t(locale, 'totpCode')}</label>
+            <input
+              id="unlock-totp"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              pattern={"[0-9]{6}"}
+              maxlength="12"
+              placeholder="000000"
+              class="tabular-nums tracking-widest text-center text-lg font-mono"
+              required
+              bind:value={totpCode}
+              oninput={() => (totpCode = totpCode.replace(/\D/g, '').slice(0, 6))}
+            />
+          </div>
+        {/if}
       </div>
-    {/if}
-    <div class="flex justify-end gap-2.5 pt-2">
-      <button type="button" class="btn btn-secondary" onclick={() => closeDialog(unlockDialog)}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-danger" disabled={busy}>{t(locale, 'unlockBtn')}</button>
+    </div>
+
+    <div class="dialog-footer">
+      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(unlockDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-danger w-full sm:w-auto" disabled={busy}>{t(locale, 'unlockBtn')}</button>
     </div>
   </form>
 </dialog>

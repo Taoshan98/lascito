@@ -864,13 +864,13 @@
 
 <!-- Letter Composer Dialog -->
 <dialog bind:this={letterDialog} {@attach modalDialog()} class="dialog-editor" aria-labelledby="letter-dlg-title">
-  <div class="flex items-start justify-between gap-3 mb-4">
-    <h1 id="letter-dlg-title" class="text-xl font-bold">
+  <div class="dialog-header">
+    <h1 id="letter-dlg-title" class="text-lg sm:text-xl font-bold">
       {editingLetterId ? t(locale, 'editLetter') : t(locale, 'newLetter')}
     </h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(letterDialog)}
     >
@@ -878,59 +878,63 @@
     </button>
   </div>
 
-  <form class="space-y-4" onsubmit={saveLetter}>
-    <div>
-      <label for="lt-title" class="field-label">{t(locale, 'title')}</label>
-      <input id="lt-title" type="text" required bind:value={letterTitle} />
-    </div>
-
-    <div class="space-y-2">
-      <div class="flex items-center justify-between gap-2">
-        <div class="seg-toggle lg:hidden" role="group" aria-label={t(locale, 'writeTab')}>
-          <button type="button" class="seg-btn" aria-pressed={letterTab === 'write'} onclick={() => (letterTab = 'write')}>
-            {t(locale, 'writeTab')}
-          </button>
-          <button type="button" class="seg-btn" aria-pressed={letterTab === 'preview'} onclick={() => (letterTab = 'preview')}>
-            {t(locale, 'previewTab')}
-          </button>
+  <form class="dialog-form" onsubmit={saveLetter}>
+    <div class="dialog-body space-y-4">
+      <div class="grid gap-4 {rec?.security_tier === 'silent_link' ? 'lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end' : ''}">
+        <div>
+          <label for="lt-title" class="field-label">{t(locale, 'title')}</label>
+          <input id="lt-title" type="text" required bind:value={letterTitle} />
         </div>
-        <span class="text-xs hidden sm:inline" style="color: var(--ink-muted)">{t(locale, 'markdownHint')}</span>
+
+        {#if rec?.security_tier === 'silent_link'}
+          <label class="flex items-start gap-2.5 text-sm cursor-pointer pb-1 lg:max-w-sm">
+            <input type="checkbox" class="mt-0.5" bind:checked={letterIncludeEmail} />
+            <span>
+              <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
+              <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
+            </span>
+          </label>
+        {/if}
       </div>
 
-      <div class="grid gap-4 lg:grid-cols-2 lg:gap-5">
-        <div class="{letterTab === 'write' ? 'block' : 'hidden lg:block'} space-y-1.5">
-          <label for="lt-md" class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'writeTab')}</label>
-          <textarea
-            id="lt-md"
-            rows="11"
-            placeholder={t(locale, 'letterPlaceholder')}
-            required
-            bind:value={letterMarkdown}
-          ></textarea>
+      <div class="space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="seg-toggle lg:hidden" role="group" aria-label={t(locale, 'writeTab')}>
+            <button type="button" class="seg-btn" aria-pressed={letterTab === 'write'} onclick={() => (letterTab = 'write')}>
+              {t(locale, 'writeTab')}
+            </button>
+            <button type="button" class="seg-btn" aria-pressed={letterTab === 'preview'} onclick={() => (letterTab = 'preview')}>
+              {t(locale, 'previewTab')}
+            </button>
+          </div>
+          <span class="text-xs hidden sm:inline" style="color: var(--ink-muted)">{t(locale, 'markdownHint')}</span>
         </div>
 
-        <div class="{letterTab === 'preview' ? 'block' : 'hidden lg:block'} space-y-1.5">
-          <span class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'previewTab')}</span>
-          <div
-            class="rounded-2xl border p-5 min-h-[16.5rem] lg:h-[calc(100%-1.5rem)] lg:max-h-[26rem] overflow-y-auto prose-letter prose-editorial"
-            style="border-color: var(--border); background-color: var(--surface-elevated)"
-            bind:this={letterPreviewEl}
-          ></div>
+        <div class="grid gap-4 lg:grid-cols-2 lg:gap-5">
+          <div class="{letterTab === 'write' ? 'block' : 'hidden lg:block'} space-y-1.5">
+            <label for="lt-md" class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'writeTab')}</label>
+            <textarea
+              id="lt-md"
+              rows="10"
+              placeholder={t(locale, 'letterPlaceholder')}
+              required
+              bind:value={letterMarkdown}
+            ></textarea>
+          </div>
+
+          <div class="{letterTab === 'preview' ? 'block' : 'hidden lg:block'} space-y-1.5">
+            <span class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'previewTab')}</span>
+            <div
+              class="rounded-2xl border p-5 min-h-[16rem] lg:h-[calc(100%-1.5rem)] lg:max-h-[24rem] overflow-y-auto prose-letter prose-editorial"
+              style="border-color: var(--border); background-color: var(--surface-elevated); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);"
+              bind:this={letterPreviewEl}
+            ></div>
+          </div>
         </div>
       </div>
     </div>
 
-    {#if rec?.security_tier === 'silent_link'}
-      <label class="flex items-start gap-2.5 text-sm cursor-pointer">
-        <input type="checkbox" class="mt-0.5" bind:checked={letterIncludeEmail} />
-        <span>
-          <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
-          <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
-        </span>
-      </label>
-    {/if}
-
-    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+    <div class="dialog-footer">
       <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(letterDialog)}>{t(locale, 'cancel')}</button>
       <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
         {busy ? t(locale, 'saving') : t(locale, 'save')}
@@ -940,14 +944,14 @@
 </dialog>
 
 <!-- Note / Link Dialog -->
-<dialog bind:this={refDialog} {@attach modalDialog()} aria-labelledby="ref-dlg-title">
-  <div class="flex items-start justify-between gap-3 mb-4">
-    <h1 id="ref-dlg-title" class="text-xl font-bold">
+<dialog bind:this={refDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="ref-dlg-title">
+  <div class="dialog-header">
+    <h1 id="ref-dlg-title" class="text-lg sm:text-xl font-bold">
       {editingRefId ? t(locale, 'editNote') : t(locale, 'newNote')}
     </h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(refDialog)}
     >
@@ -955,33 +959,43 @@
     </button>
   </div>
 
-  <form class="space-y-4" onsubmit={saveExternalRef}>
-    <div>
-      <label for="rf-title" class="field-label">{t(locale, 'title')}</label>
-      <input id="rf-title" type="text" required bind:value={refTitle} placeholder="es. Archivio foto / Cassaforte" />
+  <form class="dialog-form" onsubmit={saveExternalRef}>
+    <div class="dialog-body">
+      <div class="grid gap-5 lg:grid-cols-2 items-start">
+        <div class="space-y-4">
+          <div>
+            <label for="rf-title" class="field-label">{t(locale, 'title')}</label>
+            <input id="rf-title" type="text" required bind:value={refTitle} placeholder="es. Archivio foto / Cassaforte" />
+          </div>
+          <div>
+            <label for="rf-url" class="field-label">{t(locale, 'urlOptional')}</label>
+            <input id="rf-url" type="url" autocorrect="off" autocapitalize="none" bind:value={refUrl} placeholder="https://…" />
+          </div>
+          <div>
+            <label for="rf-sec" class="field-label">{t(locale, 'secretOptional')}</label>
+            <PasswordInput id="rf-sec" {locale} bind:value={refSecret} />
+          </div>
+        </div>
+
+        <div class="space-y-4">
+          <div>
+            <label for="rf-notes" class="field-label">{t(locale, 'notesLabel')}</label>
+            <textarea id="rf-notes" rows="6" bind:value={refNotes}></textarea>
+          </div>
+          {#if rec?.security_tier === 'silent_link'}
+            <label class="flex items-start gap-2.5 text-sm cursor-pointer">
+              <input type="checkbox" class="mt-0.5" bind:checked={refIncludeEmail} />
+              <span>
+                <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
+                <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
+              </span>
+            </label>
+          {/if}
+        </div>
+      </div>
     </div>
-    <div>
-      <label for="rf-url" class="field-label">{t(locale, 'urlOptional')}</label>
-      <input id="rf-url" type="url" autocorrect="off" autocapitalize="none" bind:value={refUrl} placeholder="https://…" />
-    </div>
-    <div>
-      <label for="rf-notes" class="field-label">{t(locale, 'notesLabel')}</label>
-      <textarea id="rf-notes" rows="4" bind:value={refNotes}></textarea>
-    </div>
-    <div>
-      <label for="rf-sec" class="field-label">{t(locale, 'secretOptional')}</label>
-      <PasswordInput id="rf-sec" {locale} bind:value={refSecret} />
-    </div>
-    {#if rec?.security_tier === 'silent_link'}
-      <label class="flex items-start gap-2.5 text-sm cursor-pointer">
-        <input type="checkbox" class="mt-0.5" bind:checked={refIncludeEmail} />
-        <span>
-          <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
-          <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
-        </span>
-      </label>
-    {/if}
-    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+
+    <div class="dialog-footer">
       <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(refDialog)}>{t(locale, 'cancel')}</button>
       <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
         {busy ? t(locale, 'saving') : t(locale, 'save')}
@@ -991,12 +1005,12 @@
 </dialog>
 
 <!-- Edit Recipient Dialog -->
-<dialog bind:this={editRecDialog} {@attach modalDialog()} aria-labelledby="edit-rec-title">
-  <div class="flex items-start justify-between gap-3 mb-4">
-    <h1 id="edit-rec-title" class="text-xl font-bold">{t(locale, 'editRecipient')}</h1>
+<dialog bind:this={editRecDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="edit-rec-title">
+  <div class="dialog-header">
+    <h1 id="edit-rec-title" class="text-lg sm:text-xl font-bold">{t(locale, 'editRecipient')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(editRecDialog)}
     >
@@ -1004,84 +1018,92 @@
     </button>
   </div>
 
-  <form class="space-y-4" onsubmit={saveRecipientDetails}>
-    <div class="grid gap-4 sm:grid-cols-2">
-      <div>
-        <label for="er-name" class="field-label">{t(locale, 'recipientName')}</label>
-        <input id="er-name" type="text" required bind:value={editName} />
-      </div>
-      <div>
-        <label for="er-email" class="field-label">{t(locale, 'recipientEmail')}</label>
-        <input id="er-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={editEmail} />
-      </div>
-    </div>
-
-    <div class="grid gap-4 sm:grid-cols-2">
-      <div>
-        <label for="er-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
-        <select id="er-locale" bind:value={editLocale}>
-          <option value="it">Italiano</option>
-          <option value="en">English</option>
-        </select>
-      </div>
-      <div>
-        <label for="er-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
-        <input id="er-delay" type="number" min="0" max="365" bind:value={editDelay} />
-      </div>
-    </div>
-
-    {#if rec?.security_tier === 'silent_link'}
-      <div>
-        <label for="er-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
-        <select id="er-mode" bind:value={editDeliveryMode}>
-          <option value="portal">{t(locale, 'deliveryPortal')}</option>
-          <option value="email_direct">{t(locale, 'deliveryEmailDirect')}</option>
-        </select>
-        <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
-      </div>
-
-      <div class="card-muted space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-sm font-semibold">{t(locale, 'softPin')}</span>
-          <span class="pill {rec.has_pin ? 'pill-safe' : 'pill-neutral'}">
-            {rec.has_pin ? t(locale, 'pinActive') : t(locale, 'pinNotSet')}
-          </span>
-        </div>
-        {#if !removePinFlag}
-          <div>
-            <label for="er-pin" class="visually-hidden">{t(locale, 'changePin')}</label>
-            <input id="er-pin" type="text" inputmode="numeric" placeholder={t(locale, 'changePin')} bind:value={editPin} />
+  <form class="dialog-form" onsubmit={saveRecipientDetails}>
+    <div class="dialog-body">
+      <div class="grid gap-5 lg:grid-cols-2 items-start">
+        <div class="space-y-4">
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="er-name" class="field-label">{t(locale, 'recipientName')}</label>
+              <input id="er-name" type="text" required bind:value={editName} />
+            </div>
+            <div>
+              <label for="er-email" class="field-label">{t(locale, 'recipientEmail')}</label>
+              <input id="er-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={editEmail} />
+            </div>
           </div>
-        {/if}
-        {#if rec.has_pin}
-          <label class="flex items-center gap-2 text-xs cursor-pointer">
-            <input type="checkbox" bind:checked={removePinFlag} />
-            <span>{t(locale, 'removePin')}</span>
-          </label>
-        {/if}
-      </div>
-    {/if}
 
-    {#if canEditIntro}
-      <div>
-        <label for="er-intro" class="field-label">{t(locale, 'introMessage')}</label>
-        <textarea id="er-intro" rows="3" bind:value={editIntro}></textarea>
-        <span class="field-hint">{t(locale, 'introMessageHint')}</span>
-      </div>
-    {/if}
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="er-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
+              <select id="er-locale" bind:value={editLocale}>
+                <option value="it">Italiano</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div>
+              <label for="er-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
+              <input id="er-delay" type="number" min="0" max="365" bind:value={editDelay} />
+            </div>
+          </div>
 
-    {#if rec && (rec.active_portal_tokens ?? 0) > 0}
-      <div class="card-muted flex flex-wrap items-center justify-between gap-3">
-        <span class="text-xs font-medium" style="color: var(--ink-muted)">
-          {t(locale, 'activeLinksCount')}: <strong class="tabular-nums" style="color: var(--ink)">{rec.active_portal_tokens}</strong>
-        </span>
-        <button type="button" class="btn btn-danger-soft btn-sm" onclick={revokePortalLinks}>
-          {t(locale, 'revokeLinks')}
-        </button>
-      </div>
-    {/if}
+          {#if rec && (rec.active_portal_tokens ?? 0) > 0}
+            <div class="card-muted flex flex-wrap items-center justify-between gap-3">
+              <span class="text-xs font-medium" style="color: var(--ink-muted)">
+                {t(locale, 'activeLinksCount')}: <strong class="tabular-nums" style="color: var(--ink)">{rec.active_portal_tokens}</strong>
+              </span>
+              <button type="button" class="btn btn-danger-soft btn-sm" onclick={revokePortalLinks}>
+                {t(locale, 'revokeLinks')}
+              </button>
+            </div>
+          {/if}
+        </div>
 
-    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+        <div class="space-y-4">
+          {#if rec?.security_tier === 'silent_link'}
+            <div>
+              <label for="er-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
+              <select id="er-mode" bind:value={editDeliveryMode}>
+                <option value="portal">{t(locale, 'deliveryPortal')}</option>
+                <option value="email_direct">{t(locale, 'deliveryEmailDirect')}</option>
+              </select>
+              <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
+            </div>
+
+            <div class="card-muted space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold">{t(locale, 'softPin')}</span>
+                <span class="pill {rec.has_pin ? 'pill-safe' : 'pill-neutral'}">
+                  {rec.has_pin ? t(locale, 'pinActive') : t(locale, 'pinNotSet')}
+                </span>
+              </div>
+              {#if !removePinFlag}
+                <div>
+                  <label for="er-pin" class="visually-hidden">{t(locale, 'changePin')}</label>
+                  <input id="er-pin" type="text" inputmode="numeric" placeholder={t(locale, 'changePin')} bind:value={editPin} />
+                </div>
+              {/if}
+              {#if rec.has_pin}
+                <label class="flex items-center gap-2 text-xs cursor-pointer">
+                  <input type="checkbox" bind:checked={removePinFlag} />
+                  <span>{t(locale, 'removePin')}</span>
+                </label>
+              {/if}
+            </div>
+          {/if}
+
+          {#if canEditIntro}
+            <div>
+              <label for="er-intro" class="field-label">{t(locale, 'introMessage')}</label>
+              <textarea id="er-intro" rows="3" bind:value={editIntro}></textarea>
+              <span class="field-hint">{t(locale, 'introMessageHint')}</span>
+            </div>
+          {/if}
+        </div>
+      </div>
+    </div>
+
+    <div class="dialog-footer">
       <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(editRecDialog)}>{t(locale, 'cancel')}</button>
       <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
         {busy ? t(locale, 'saving') : t(locale, 'save')}
@@ -1091,22 +1113,26 @@
 </dialog>
 
 <!-- Delete Recipient Confirm Dialog -->
-<dialog bind:this={deleteRecDialog} {@attach modalDialog()} aria-labelledby="del-rec-title">
-  <div class="flex items-start justify-between gap-3 mb-3">
-    <h1 id="del-rec-title" class="text-xl font-bold">{t(locale, 'deleteRecipientTitle')}</h1>
+<dialog bind:this={deleteRecDialog} {@attach modalDialog()} class="dialog-compact" aria-labelledby="del-rec-title">
+  <div class="dialog-header">
+    <h1 id="del-rec-title" class="text-lg sm:text-xl font-bold">{t(locale, 'deleteRecipientTitle')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(deleteRecDialog)}
     >
       <X size={18} strokeWidth={2} aria-hidden="true" />
     </button>
   </div>
-  <p class="text-sm mb-6" style="color: var(--ink-muted)">
-    {#if rec}<strong>{rec.name}</strong> — {/if}{t(locale, 'deleteRecipientDesc')}
-  </p>
-  <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+
+  <div class="dialog-body">
+    <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">
+      {#if rec}<strong>{rec.name}</strong> — {/if}{t(locale, 'deleteRecipientDesc')}
+    </p>
+  </div>
+
+  <div class="dialog-footer">
     <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(deleteRecDialog)}>{t(locale, 'cancel')}</button>
     <button type="button" class="btn btn-danger w-full sm:w-auto" disabled={busy} onclick={confirmDeleteRecipient}>
       <Trash2 size={16} strokeWidth={1.9} aria-hidden="true" />

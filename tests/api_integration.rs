@@ -1373,6 +1373,50 @@ async fn account_password_change_totp_disable_and_recipient_polish() {
     .await;
     assert_eq!(st_ok, StatusCode::OK);
 
+    // Owner profile update (email, simulation_email, locale)
+    let (st_prof_bad, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/auth/profile",
+        Some(&cookie1),
+        Some(&csrf1),
+        Some(json!({ "email": "not-an-email" })),
+    )
+    .await;
+    assert_eq!(st_prof_bad, StatusCode::BAD_REQUEST);
+
+    let (st_prof_ok, _, prof_res) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/auth/profile",
+        Some(&cookie1),
+        Some(&csrf1),
+        Some(json!({
+            "email": "owner-new@example.com",
+            "simulation_email": "sim-new@example.com",
+            "locale": "en"
+        })),
+    )
+    .await;
+    assert_eq!(st_prof_ok, StatusCode::OK);
+    assert_eq!(prof_res["locale"], "en");
+
+    let (_, _, st_after_prof) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/status",
+        Some(&cookie1),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_after_prof["owner"]["email"], "owner-new@example.com");
+    assert_eq!(
+        st_after_prof["owner"]["simulation_email"],
+        "sim-new@example.com"
+    );
+    assert_eq!(st_after_prof["owner"]["locale"], "en");
+
     let (st_c1, _, _) = send_json(
         &app,
         Method::GET,

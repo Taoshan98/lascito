@@ -254,48 +254,53 @@
 </div>
 
 <dialog bind:this={tokenDialog} {@attach modalDialog({ lightDismiss: false })} class="dialog-wide" aria-labelledby="hb-tok-title">
-  <div class="flex items-start justify-between gap-3 mb-2">
-    <h1 id="hb-tok-title" class="text-xl font-bold">{t(locale, 'tokenCreatedTitle')}</h1>
+  <div class="dialog-header">
+    <h1 id="hb-tok-title" class="text-lg sm:text-xl font-bold">{t(locale, 'tokenCreatedTitle')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(tokenDialog)}
     >
       <X size={18} strokeWidth={2} aria-hidden="true" />
     </button>
   </div>
-  <p class="text-sm mb-4" style="color: var(--ink-muted)">{t(locale, 'tokenCreatedDesc')}</p>
 
-  <div class="space-y-4">
-    <div class="card-muted space-y-2">
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'tokenLabel')}</span>
-        <CopyButton text={issuedToken} {locale} />
-      </div>
-      <div class="font-mono text-xs break-all select-all">{issuedToken}</div>
-    </div>
+  <div class="dialog-body">
+    <div class="grid gap-5 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.25fr)] items-start">
+      <div class="space-y-4">
+        <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'tokenCreatedDesc')}</p>
 
-    <div class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="seg-toggle" role="group" aria-label="Setup examples">
-          <button type="button" class="seg-btn" aria-pressed={snippetTab === 'ha'} onclick={() => (snippetTab = 'ha')}>
-            Home Assistant
-          </button>
-          <button type="button" class="seg-btn" aria-pressed={snippetTab === 'curl'} onclick={() => (snippetTab = 'curl')}>
-            curl
-          </button>
-          <button type="button" class="seg-btn" aria-pressed={snippetTab === 'ios'} onclick={() => (snippetTab = 'ios')}>
-            iOS Shortcuts
-          </button>
+        <div class="card-muted space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'tokenLabel')}</span>
+            <CopyButton text={issuedToken} {locale} />
+          </div>
+          <div class="font-mono text-xs break-all select-all">{issuedToken}</div>
         </div>
-        <CopyButton text={activeSnippet} {locale} />
       </div>
-      <pre class="code-block">{activeSnippet}</pre>
+
+      <div class="space-y-2.5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="seg-toggle" role="group" aria-label="Setup examples">
+            <button type="button" class="seg-btn" aria-pressed={snippetTab === 'ha'} onclick={() => (snippetTab = 'ha')}>
+              Home Assistant
+            </button>
+            <button type="button" class="seg-btn" aria-pressed={snippetTab === 'curl'} onclick={() => (snippetTab = 'curl')}>
+              curl
+            </button>
+            <button type="button" class="seg-btn" aria-pressed={snippetTab === 'ios'} onclick={() => (snippetTab = 'ios')}>
+              iOS Shortcuts
+            </button>
+          </div>
+          <CopyButton text={activeSnippet} {locale} />
+        </div>
+        <pre class="code-block">{activeSnippet}</pre>
+      </div>
     </div>
   </div>
 
-  <div class="flex justify-end mt-5">
-    <button type="button" class="btn btn-primary" onclick={() => closeDialog(tokenDialog)}>{t(locale, 'close')}</button>
+  <div class="dialog-footer">
+    <button type="button" class="btn btn-primary w-full sm:w-auto" onclick={() => closeDialog(tokenDialog)}>{t(locale, 'close')}</button>
   </div>
 </dialog>

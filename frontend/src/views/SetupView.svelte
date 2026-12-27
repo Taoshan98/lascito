@@ -3,7 +3,7 @@
   import AlertBanner from '../components/AlertBanner.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
-  import { applyHtmlLang, t, type Locale } from '../lib/i18n';
+  import { applyHtmlLang, SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
 
   let { locale = $bindable<Locale>('it'), onComplete }: { locale: Locale; onComplete: () => void } = $props();
 
@@ -55,9 +55,18 @@
         </span>
         <span>{t(locale, 'brand')}</span>
       </div>
-      <div class="seg-toggle" role="group" aria-label={t(locale, 'language')}>
-        <button type="button" class="seg-btn" aria-pressed={locale === 'it'} onclick={() => setLocale('it')}>IT</button>
-        <button type="button" class="seg-btn" aria-pressed={locale === 'en'} onclick={() => setLocale('en')}>EN</button>
+      <div class="w-36">
+        <label for="setup-lang" class="visually-hidden">{t(locale, 'language')}</label>
+        <select
+          id="setup-lang"
+          aria-label={t(locale, 'language')}
+          value={locale}
+          onchange={(e) => setLocale((e.currentTarget as HTMLSelectElement).value as Locale)}
+        >
+          {#each SUPPORTED_LOCALES as item}
+            <option value={item.code}>{item.nativeName}</option>
+          {/each}
+        </select>
       </div>
     </div>
 

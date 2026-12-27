@@ -11,6 +11,7 @@
     Plus,
     ShieldCheck,
     Trash2,
+    User,
     UserCheck,
     X,
   } from '@lucide/svelte';
@@ -19,7 +20,7 @@
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { t, type Locale } from '../lib/i18n';
+  import { SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
   import { formatAuditAction, formatAuditCategory, initials } from '../lib/labels';
 
   interface OwnerInfo {
@@ -35,15 +36,17 @@
     locale,
     initialTab = 'timing',
     owner = null,
+    onLocaleChange,
     onAuthChange,
   }: {
     locale: Locale;
     initialTab?: string;
     owner?: OwnerInfo | null;
+    onLocaleChange?: (next: Locale) => void;
     onAuthChange: () => void | Promise<void>;
   } = $props();
 
-  const TAB_IDS = ['timing', 'notifications', 'guardians', 'security', 'activity'] as const;
+  const TAB_IDS = ['timing', 'notifications', 'guardians', 'security', 'profile', 'activity'] as const;
   type TabId = (typeof TAB_IDS)[number];
 
   function normalizeTab(value: string | undefined): TabId {
@@ -93,6 +96,22 @@
   let confirmPassword = $state('');
   let pwError = $state('');
   let pwFeedback = $state('');
+
+  let profEmail = $state('');
+  let profSimEmail = $state('');
+  let profLocale = $state<Locale>('it');
+  let profError = $state('');
+  let profFeedback = $state('');
+  let profileHydrated = $state(false);
+
+  $effect(() => {
+    if (owner && !profileHydrated) {
+      profEmail = owner.email;
+      profSimEmail = owner.simulation_email;
+      profLocale = owner.locale;
+      profileHydrated = true;
+    }
+  });
 
   let totpData = $state<{ secret_base32: string; qr_png_base64: string; recovery_codes: string[] } | null>(null);
   let totpConfirmCode = $state('');
@@ -361,6 +380,31 @@
     }
   }
 
+  async function submitProfile(e: SubmitEvent) {
+    e.preventDefault();
+    profError = '';
+    profFeedback = '';
+    busy = true;
+    try {
+      const res = await apiFetch<{ ok: boolean; locale: Locale }>('/auth/profile', {
+        method: 'PUT',
+        body: JSON.stringify({
+          email: profEmail,
+          simulation_email: profSimEmail,
+          locale: profLocale,
+        }),
+      });
+      onLocaleChange?.(res.locale);
+      profFeedback = t(res.locale, 'profileSaved');
+      await onAuthChange();
+      await loadAll();
+    } catch (err) {
+      profError = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function submitChangePassword(e: SubmitEvent) {
     e.preventDefault();
     pwError = '';
@@ -449,6 +493,7 @@
     { id: 'notifications' as TabId, label: t(locale, 'tabNotifications'), icon: Bell },
     { id: 'guardians' as TabId, label: t(locale, 'tabGuardians'), icon: UserCheck },
     { id: 'security' as TabId, label: t(locale, 'tabSecurity'), icon: ShieldCheck },
+    { id: 'profile' as TabId, label: t(locale, 'tabProfile'), icon: User },
     { id: 'activity' as TabId, label: t(locale, 'tabActivity'), icon: Activity },
   ]);
 </script>
@@ -866,7 +911,57 @@
     </div>
   {/if}
 
-  <!-- Tab 5: Activity -->
+  <!-- Tab 5: Profile -->
+  {#if activeTab === 'profile'}
+    <div role="tabpanel" aria-labelledby="settings-tab-profile" class="max-w-3xl">
+      <form class="card space-y-5" onsubmit={submitProfile}>
+        <div class="flex items-center gap-3.5 pb-4 border-b" style="border-color: var(--border)">
+          <span class="avatar w-12 h-12 text-base" aria-hidden="true">{initials(owner?.username ?? 'U')}</span>
+          <div class="min-w-0">
+            <h2 class="text-lg font-bold truncate">{owner?.username ?? t(locale, 'profileTitle')}</h2>
+            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'profileDesc')}</p>
+          </div>
+        </div>
+
+        {#if profError}
+          <AlertBanner kind="error" message={profError} {locale} onDismiss={() => (profError = '')} />
+        {/if}
+        {#if profFeedback}
+          <AlertBanner kind="success" message={profFeedback} {locale} onDismiss={() => (profFeedback = '')} />
+        {/if}
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label for="prof-email" class="field-label">{t(locale, 'email')}</label>
+            <input id="prof-email" type="email" autocomplete="email" required bind:value={profEmail} />
+          </div>
+          <div>
+            <label for="prof-sim-email" class="field-label">{t(locale, 'simEmail')}</label>
+            <input id="prof-sim-email" type="email" required bind:value={profSimEmail} />
+            <span class="field-hint">{t(locale, 'simEmailHint')}</span>
+          </div>
+        </div>
+
+        <div class="max-w-xs">
+          <label for="prof-lang" class="field-label">{t(locale, 'language')}</label>
+          <select id="prof-lang" bind:value={profLocale}>
+            {#each SUPPORTED_LOCALES as item}
+              <option value={item.code}>{item.nativeName}</option>
+            {/each}
+          </select>
+          <span class="field-hint">{t(locale, 'languageHint')}</span>
+        </div>
+
+        <div class="flex justify-end pt-1">
+          <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
+            {busy ? t(locale, 'saving') : t(locale, 'save')}
+          </button>
+        </div>
+      </form>
+    </div>
+  {/if}
+
+  <!-- Tab 6: Activity -->
   {#if activeTab === 'activity'}
     <div role="tabpanel" aria-labelledby="settings-tab-activity" class="space-y-5">
       <section class="card space-y-4">
@@ -908,12 +1003,12 @@
 </div>
 
 <!-- 2FA Setup Dialog -->
-<dialog bind:this={totpDialog} {@attach modalDialog({ lightDismiss: false })} aria-labelledby="totp-dlg-title">
-  <div class="flex items-start justify-between gap-3 mb-2">
-    <h1 id="totp-dlg-title" class="text-xl font-bold">{t(locale, 'twoFactorTitle')}</h1>
+<dialog bind:this={totpDialog} {@attach modalDialog({ lightDismiss: false })} class="dialog-wide" aria-labelledby="totp-dlg-title">
+  <div class="dialog-header">
+    <h1 id="totp-dlg-title" class="text-lg sm:text-xl font-bold">{t(locale, 'twoFactorTitle')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(totpDialog)}
     >
@@ -922,72 +1017,82 @@
   </div>
 
   {#if totpData}
-    <div class="space-y-4">
-      <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'scanQrHint')}</p>
+    <form class="dialog-form" onsubmit={confirmTotp}>
+      <div class="dialog-body">
+        <div class="grid gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] items-start">
+          <div class="space-y-4">
+            <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'scanQrHint')}</p>
 
-      <div class="flex justify-center bg-white p-4 rounded-2xl border mx-auto w-fit" style="border-color: var(--border)">
-        <img src="data:image/png;base64,{totpData.qr_png_base64}" alt="QR code" class="w-44 h-44" />
-      </div>
+            <div class="flex justify-center bg-white p-3.5 rounded-2xl border mx-auto w-fit" style="border-color: var(--border)">
+              <img src="data:image/png;base64,{totpData.qr_png_base64}" alt="QR code" class="w-40 h-40" />
+            </div>
 
-      <div class="card-muted space-y-1.5">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'manualKeyLabel')}</span>
-          <CopyButton text={totpData.secret_base32} {locale} />
-        </div>
-        <div class="font-mono text-xs break-all select-all">{totpData.secret_base32}</div>
-      </div>
-
-      <div class="card-muted space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <p class="text-xs font-semibold">{t(locale, 'recoveryCodesTitle')}</p>
-            <p class="text-xs" style="color: var(--ink-muted)">{t(locale, 'recoveryCodesHint')}</p>
+            <div class="card-muted space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'manualKeyLabel')}</span>
+                <CopyButton text={totpData.secret_base32} {locale} />
+              </div>
+              <div class="font-mono text-xs break-all select-all">{totpData.secret_base32}</div>
+            </div>
           </div>
-          <CopyButton text={totpData.recovery_codes.join('\n')} {locale} />
-        </div>
-        <div class="grid grid-cols-2 gap-1.5 text-xs font-mono pt-1">
-          {#each totpData.recovery_codes as c}
-            <span class="px-2 py-1 rounded-lg select-all" style="background-color: var(--card)">{c}</span>
-          {/each}
+
+          <div class="space-y-4">
+            <div class="card-muted space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <p class="text-xs font-semibold">{t(locale, 'recoveryCodesTitle')}</p>
+                  <p class="text-xs" style="color: var(--ink-muted)">{t(locale, 'recoveryCodesHint')}</p>
+                </div>
+                <CopyButton text={totpData.recovery_codes.join('\n')} {locale} />
+              </div>
+              <div class="grid grid-cols-2 gap-1.5 text-xs font-mono">
+                {#each totpData.recovery_codes as c}
+                  <span class="px-2.5 py-1.5 rounded-lg select-all text-center" style="background-color: var(--card)">{c}</span>
+                {/each}
+              </div>
+            </div>
+
+            {#if totpError}
+              <AlertBanner kind="error" message={totpError} {locale} onDismiss={() => (totpError = '')} />
+            {/if}
+
+            <div>
+              <label for="totp-verify" class="field-label">{t(locale, 'totpCode')}</label>
+              <p id="totp-verify-hint" class="field-hint mb-1.5 mt-0">{t(locale, 'totpFormatHint')}</p>
+              <input
+                id="totp-verify"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                pattern={"[0-9]{6}"}
+                maxlength="12"
+                placeholder="000000"
+                aria-describedby="totp-verify-hint"
+                class="tabular-nums tracking-widest text-center text-lg font-mono"
+                required
+                bind:value={totpConfirmCode}
+                oninput={() => (totpConfirmCode = totpConfirmCode.replace(/\D/g, '').slice(0, 6))}
+              />
+            </div>
+          </div>
         </div>
       </div>
 
-      {#if totpError}
-        <AlertBanner kind="error" message={totpError} {locale} onDismiss={() => (totpError = '')} />
-      {/if}
-
-      <form class="space-y-4" onsubmit={confirmTotp}>
-        <div>
-          <label for="totp-verify" class="field-label">{t(locale, 'totpCode')}</label>
-          <input
-            id="totp-verify"
-            type="text"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            pattern="\d{6}"
-            maxlength="6"
-            placeholder="000000"
-            class="tabular-nums tracking-widest text-center text-lg"
-            required
-            bind:value={totpConfirmCode}
-          />
-        </div>
-        <div class="flex justify-end gap-2.5">
-          <button type="button" class="btn btn-secondary" onclick={() => closeDialog(totpDialog)}>{t(locale, 'cancel')}</button>
-          <button type="submit" class="btn btn-primary">{t(locale, 'verifyAndEnable')}</button>
-        </div>
-      </form>
-    </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(totpDialog)}>{t(locale, 'cancel')}</button>
+        <button type="submit" class="btn btn-primary w-full sm:w-auto">{t(locale, 'verifyAndEnable')}</button>
+      </div>
+    </form>
   {/if}
 </dialog>
 
 <!-- Disable 2FA Dialog -->
-<dialog bind:this={disableDialog} {@attach modalDialog()} aria-labelledby="disable-totp-title">
-  <div class="flex items-start justify-between gap-3 mb-3">
-    <h1 id="disable-totp-title" class="text-xl font-bold">{t(locale, 'disable2faTitle')}</h1>
+<dialog bind:this={disableDialog} {@attach modalDialog()} class="dialog-compact" aria-labelledby="disable-totp-title">
+  <div class="dialog-header">
+    <h1 id="disable-totp-title" class="text-lg sm:text-xl font-bold">{t(locale, 'disable2faTitle')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(disableDialog)}
     >
@@ -995,35 +1100,39 @@
     </button>
   </div>
 
-  {#if disableError}
-    <div class="mb-4">
-      <AlertBanner kind="error" message={disableError} {locale} onDismiss={() => (disableError = '')} />
-    </div>
-  {/if}
+  <form class="dialog-form" onsubmit={submitDisableTotp}>
+    <div class="dialog-body space-y-4">
+      {#if disableError}
+        <AlertBanner kind="error" message={disableError} {locale} onDismiss={() => (disableError = '')} />
+      {/if}
 
-  <form class="space-y-4" onsubmit={submitDisableTotp}>
-    <div>
-      <label for="dis-pw" class="field-label">{t(locale, 'password')}</label>
-      <PasswordInput id="dis-pw" autocomplete="current-password" required {locale} bind:value={disablePw} />
+      <div class="grid gap-4 sm:grid-cols-2 items-end">
+        <div>
+          <label for="dis-pw" class="field-label">{t(locale, 'password')}</label>
+          <PasswordInput id="dis-pw" autocomplete="current-password" required {locale} bind:value={disablePw} />
+        </div>
+        <div>
+          <label for="dis-totp" class="field-label">{t(locale, 'totpCode')}</label>
+          <input
+            id="dis-totp"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            pattern={"[0-9]{6}"}
+            maxlength="12"
+            placeholder="000000"
+            class="tabular-nums tracking-widest text-center text-lg font-mono"
+            required
+            bind:value={disableCode}
+            oninput={() => (disableCode = disableCode.replace(/\D/g, '').slice(0, 6))}
+          />
+        </div>
+      </div>
     </div>
-    <div>
-      <label for="dis-totp" class="field-label">{t(locale, 'totpCode')}</label>
-      <input
-        id="dis-totp"
-        type="text"
-        inputmode="numeric"
-        autocomplete="one-time-code"
-        pattern="\d{6}"
-        maxlength="6"
-        placeholder="000000"
-        class="tabular-nums tracking-widest text-center text-lg"
-        required
-        bind:value={disableCode}
-      />
-    </div>
-    <div class="flex justify-end gap-2.5 pt-2">
-      <button type="button" class="btn btn-secondary" onclick={() => closeDialog(disableDialog)}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-danger">{t(locale, 'disable2fa')}</button>
+
+    <div class="dialog-footer">
+      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(disableDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-danger w-full sm:w-auto">{t(locale, 'disable2fa')}</button>
     </div>
   </form>
 </dialog>

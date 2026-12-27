@@ -6,7 +6,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 
-use crate::api::{client_ip, now_utc, require_session, require_session_csrf, AppState};
+use crate::api::{
+    client_ip, now_utc, require_not_locked, require_session, require_session_csrf, AppState,
+};
 use crate::auth::{
     consume_recovery_code, create_session, delete_session, generate_recovery_codes,
     generate_totp_enrollment, hash_password, validate_password_policy, verify_password,
@@ -479,6 +481,90 @@ pub async fn change_password(
     .await?;
 
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateProfileReq {
+    pub email: Option<String>,
+    pub simulation_email: Option<String>,
+    pub locale: Option<String>,
+}
+
+pub async fn update_profile(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<UpdateProfileReq>,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    require_not_locked(&state).await?;
+
+    let row = sqlx::query(
+        "SELECT username, email, simulation_email, locale FROM owner_account WHERE id = 1",
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let username: String = row.get("username");
+    let cur_email: String = row.get("email");
+    let cur_sim_email: String = row.get("simulation_email");
+    let cur_locale: String = row.get("locale");
+
+    let next_email = match req.email {
+        Some(e) => {
+            let trimmed = e.trim().to_string();
+            if !trimmed.contains('@') {
+                return Err(AppError::bad_request("valid email is required"));
+            }
+            trimmed
+        }
+        None => cur_email,
+    };
+
+    let next_sim_email = match req.simulation_email {
+        Some(e) => {
+            let trimmed = e.trim().to_string();
+            if !trimmed.contains('@') {
+                return Err(AppError::bad_request("valid simulation email is required"));
+            }
+            trimmed
+        }
+        None => cur_sim_email,
+    };
+
+    let next_locale = match req.locale.as_deref() {
+        Some("en") => "en".to_string(),
+        Some("it") => "it".to_string(),
+        Some(other) => {
+            return Err(AppError::bad_request(format!(
+                "unsupported locale: {}",
+                other
+            )));
+        }
+        None => cur_locale,
+    };
+
+    let now = now_utc();
+    sqlx::query(
+        "UPDATE owner_account SET email = ?, simulation_email = ?, locale = ?, updated_at = ? WHERE id = 1",
+    )
+    .bind(&next_email)
+    .bind(&next_sim_email)
+    .bind(&next_locale)
+    .bind(now)
+    .execute(&state.pool)
+    .await?;
+
+    append_audit(
+        &state.pool,
+        "account",
+        "profile_updated",
+        &username,
+        Some(json!({ "locale": next_locale })),
+        now,
+    )
+    .await?;
+
+    Ok(Json(json!({ "ok": true, "locale": next_locale })))
 }
 
 fn build_session_cookie(raw_token: &str, secure: bool) -> Cookie<'static> {

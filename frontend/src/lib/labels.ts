@@ -172,6 +172,7 @@ export function formatAuditCategory(cat: string, locale: Locale): string {
   const it = locale === 'it';
   switch (cat) {
     case 'auth': return it ? 'Accesso' : 'Sign-in';
+    case 'account': return it ? 'Account' : 'Account';
     case 'security': return it ? 'Sicurezza' : 'Security';
     case 'switch': return it ? 'Timer' : 'Timer';
     case 'recipient': return it ? 'Destinatari' : 'Recipients';
@@ -207,6 +208,7 @@ export function formatAuditAction(action: string, locale: Locale): string {
     updated: ['Aggiornato', 'Updated'],
     deleted: ['Eliminato', 'Deleted'],
     password_changed: ['Password aggiornata', 'Password changed'],
+    profile_updated: ['Profilo aggiornato', 'Profile updated'],
     portal_tokens_revoked: ['Link del portale revocati', 'Portal links revoked'],
     xwing_invite_accepted: ['Invito personale completato', 'Personal invite completed'],
     recipient_dispatched: ['Busta inviata al destinatario', 'Envelope dispatched to recipient'],

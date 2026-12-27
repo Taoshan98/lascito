@@ -546,8 +546,9 @@
   {/if}
 </main>
 
-<dialog bind:this={lightboxDialog} {@attach modalDialog()} class="dialog-wide p-4 sm:p-5" aria-label={lightboxAlt || 'Media preview'}>
-  <div class="flex justify-end mb-2">
+<dialog bind:this={lightboxDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="lightbox-title">
+  <div class="dialog-header">
+    <h1 id="lightbox-title" class="text-base sm:text-lg font-bold truncate">{lightboxAlt || 'Media'}</h1>
     <button
       type="button"
       class="btn btn-ghost btn-icon"
@@ -557,7 +558,14 @@
       <X size={20} strokeWidth={2} aria-hidden="true" />
     </button>
   </div>
-  {#if lightboxUrl}
-    <img src={lightboxUrl} alt={lightboxAlt} class="w-full rounded-xl max-h-[75dvh] object-contain mx-auto" />
-  {/if}
+  <div class="dialog-body flex items-center justify-center">
+    {#if lightboxUrl}
+      <img src={lightboxUrl} alt={lightboxAlt} class="rounded-xl max-h-[70dvh] w-auto max-w-full object-contain mx-auto" />
+    {/if}
+  </div>
+  <div class="dialog-footer">
+    <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(lightboxDialog)}>
+      {t(data?.locale ?? 'it', 'close')}
+    </button>
+  </div>
 </dialog>

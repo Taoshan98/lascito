@@ -240,11 +240,11 @@
 </div>
 
 <dialog bind:this={createDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="new-rec-title">
-  <div class="flex items-start justify-between gap-3 mb-5">
-    <h1 id="new-rec-title" class="text-xl font-bold">{t(locale, 'newRecipient')}</h1>
+  <div class="dialog-header">
+    <h1 id="new-rec-title" class="text-lg sm:text-xl font-bold">{t(locale, 'newRecipient')}</h1>
     <button
       type="button"
-      class="btn btn-ghost btn-icon -mt-1 -mr-1"
+      class="btn btn-ghost btn-icon"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(createDialog)}
     >
@@ -252,116 +252,120 @@
     </button>
   </div>
 
-  {#if createError}
-    <div class="mb-4">
-      <AlertBanner kind="error" message={createError} {locale} onDismiss={() => (createError = '')} />
+  <form class="dialog-form" onsubmit={handleCreate}>
+    <div class="dialog-body space-y-4">
+      {#if createError}
+        <AlertBanner kind="error" message={createError} {locale} onDismiss={() => (createError = '')} />
+      {/if}
+
+      <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-start">
+        <div class="space-y-4">
+          <div class="grid gap-3.5 sm:grid-cols-2">
+            <div>
+              <label for="nr-name" class="field-label">{t(locale, 'recipientName')}</label>
+              <input id="nr-name" type="text" required bind:value={newName} />
+            </div>
+            <div>
+              <label for="nr-email" class="field-label">{t(locale, 'recipientEmail')}</label>
+              <input id="nr-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={newEmail} />
+            </div>
+          </div>
+
+          <div class="grid gap-3.5 sm:grid-cols-2">
+            <div>
+              <label for="nr-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
+              <select id="nr-locale" bind:value={newLocale}>
+                <option value="it">Italiano</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div>
+              <label for="nr-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
+              <input id="nr-delay" type="number" min="0" max="365" bind:value={newDelay} />
+              <span class="field-hint">{t(locale, 'deliveryDelayHint')}</span>
+            </div>
+          </div>
+
+          {#if newTier === 'silent_link'}
+            <div class="grid gap-3.5 sm:grid-cols-2">
+              <div>
+                <label for="nr-pin" class="field-label">{t(locale, 'softPin')}</label>
+                <input id="nr-pin" type="text" inputmode="numeric" placeholder="es. 1995" bind:value={newPin} />
+                <span class="field-hint">{t(locale, 'softPinHint')}</span>
+              </div>
+              <div>
+                <label for="nr-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
+                <select id="nr-mode" bind:value={newDeliveryMode}>
+                  <option value="portal">{t(locale, 'deliveryPortal')}</option>
+                  <option value="email_direct">{t(locale, 'deliveryEmailDirect')}</option>
+                </select>
+                <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
+              </div>
+            </div>
+          {:else if newTier === 'split_channel'}
+            <div>
+              <label for="nr-hint" class="field-label">{t(locale, 'partBHint')}</label>
+              <input id="nr-hint" type="text" placeholder={t(locale, 'partBHintPlaceholder')} bind:value={newPartBHint} />
+            </div>
+          {:else if newTier === 'e2ee_passphrase'}
+            <div class="grid gap-3.5 sm:grid-cols-2">
+              <div>
+                <label for="nr-pass" class="field-label">{t(locale, 'secretPhrase')}</label>
+                <PasswordInput
+                  id="nr-pass"
+                  minlength={8}
+                  required
+                  ariaDescribedby="nr-pass-hint"
+                  {locale}
+                  bind:value={newPassphrase}
+                />
+                <span id="nr-pass-hint" class="field-hint">{t(locale, 'secretPhraseMin')}</span>
+              </div>
+              <div>
+                <label for="nr-phint" class="field-label">{t(locale, 'secretPhraseHint')}</label>
+                <input id="nr-phint" type="text" bind:value={newPassHint} />
+              </div>
+            </div>
+          {/if}
+
+          {#if newTier !== 'e2ee_invite_xwing'}
+            <div>
+              <label for="nr-intro" class="field-label">{t(locale, 'introMessage')}</label>
+              <textarea id="nr-intro" rows="2" bind:value={newIntro}></textarea>
+              <span class="field-hint">{t(locale, 'introMessageHint')}</span>
+            </div>
+          {/if}
+        </div>
+
+        <fieldset class="space-y-2.5 border-0 p-0 m-0">
+          <legend class="field-label mb-2">{t(locale, 'protectionLevel')}</legend>
+          <div class="grid gap-2.5 sm:grid-cols-2">
+            {#each tierOptions as opt}
+              {const Icon = $derived(opt.icon)}
+              {const selected = $derived(newTier === opt.val)}
+              <label
+                class="flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-colors"
+                style="border-color: {selected ? 'var(--accent)' : 'var(--border)'}; background-color: {selected ? 'var(--accent-soft)' : 'var(--surface-elevated)'}"
+              >
+                <input type="radio" name="tier" value={opt.val} bind:group={newTier} class="mt-0.5" />
+                <span class="space-y-1 min-w-0">
+                  <span class="flex flex-wrap items-center gap-1.5">
+                    <Icon size={15} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+                    <strong class="text-sm">{opt.name}</strong>
+                    {#if opt.recommended}
+                      <span class="pill pill-safe py-0 px-2 text-[0.7rem]">{t(locale, 'recommended')}</span>
+                    {/if}
+                  </span>
+                  <span class="block text-xs leading-relaxed" style="color: var(--ink-muted)">{opt.shortDesc}</span>
+                </span>
+              </label>
+            {/each}
+          </div>
+        </fieldset>
+      </div>
     </div>
-  {/if}
 
-  <form class="space-y-5" onsubmit={handleCreate}>
-    <div class="grid gap-4 sm:grid-cols-2">
-      <div>
-        <label for="nr-name" class="field-label">{t(locale, 'recipientName')}</label>
-        <input id="nr-name" type="text" required bind:value={newName} />
-      </div>
-      <div>
-        <label for="nr-email" class="field-label">{t(locale, 'recipientEmail')}</label>
-        <input id="nr-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={newEmail} />
-      </div>
-    </div>
-
-    <div class="grid gap-4 sm:grid-cols-2">
-      <div>
-        <label for="nr-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
-        <select id="nr-locale" bind:value={newLocale}>
-          <option value="it">Italiano</option>
-          <option value="en">English</option>
-        </select>
-      </div>
-      <div>
-        <label for="nr-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
-        <input id="nr-delay" type="number" min="0" max="365" bind:value={newDelay} />
-        <span class="field-hint">{t(locale, 'deliveryDelayHint')}</span>
-      </div>
-    </div>
-
-    <fieldset class="space-y-2.5 border-0 p-0 m-0">
-      <legend class="field-label mb-2">{t(locale, 'protectionLevel')}</legend>
-      <div class="grid gap-2.5 sm:grid-cols-2">
-        {#each tierOptions as opt}
-          {const Icon = $derived(opt.icon)}
-          {const selected = $derived(newTier === opt.val)}
-          <label
-            class="flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-colors"
-            style="border-color: {selected ? 'var(--accent)' : 'var(--border)'}; background-color: {selected ? 'var(--accent-soft)' : 'var(--surface-elevated)'}"
-          >
-            <input type="radio" name="tier" value={opt.val} bind:group={newTier} class="mt-0.5" />
-            <span class="space-y-1 min-w-0">
-              <span class="flex flex-wrap items-center gap-1.5">
-                <Icon size={15} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
-                <strong class="text-sm">{opt.name}</strong>
-                {#if opt.recommended}
-                  <span class="pill pill-safe py-0 px-2 text-[0.7rem]">{t(locale, 'recommended')}</span>
-                {/if}
-              </span>
-              <span class="block text-xs leading-relaxed" style="color: var(--ink-muted)">{opt.shortDesc}</span>
-            </span>
-          </label>
-        {/each}
-      </div>
-    </fieldset>
-
-    {#if newTier === 'silent_link'}
-      <div class="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label for="nr-pin" class="field-label">{t(locale, 'softPin')}</label>
-          <input id="nr-pin" type="text" inputmode="numeric" placeholder="es. 1995" bind:value={newPin} />
-          <span class="field-hint">{t(locale, 'softPinHint')}</span>
-        </div>
-        <div>
-          <label for="nr-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
-          <select id="nr-mode" bind:value={newDeliveryMode}>
-            <option value="portal">{t(locale, 'deliveryPortal')}</option>
-            <option value="email_direct">{t(locale, 'deliveryEmailDirect')}</option>
-          </select>
-          <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
-        </div>
-      </div>
-    {:else if newTier === 'split_channel'}
-      <div>
-        <label for="nr-hint" class="field-label">{t(locale, 'partBHint')}</label>
-        <input id="nr-hint" type="text" placeholder={t(locale, 'partBHintPlaceholder')} bind:value={newPartBHint} />
-      </div>
-    {:else if newTier === 'e2ee_passphrase'}
-      <div class="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label for="nr-pass" class="field-label">{t(locale, 'secretPhrase')}</label>
-          <PasswordInput
-            id="nr-pass"
-            minlength={8}
-            required
-            ariaDescribedby="nr-pass-hint"
-            {locale}
-            bind:value={newPassphrase}
-          />
-          <span id="nr-pass-hint" class="field-hint">{t(locale, 'secretPhraseMin')}</span>
-        </div>
-        <div>
-          <label for="nr-phint" class="field-label">{t(locale, 'secretPhraseHint')}</label>
-          <input id="nr-phint" type="text" bind:value={newPassHint} />
-        </div>
-      </div>
-    {/if}
-
-    {#if newTier !== 'e2ee_invite_xwing'}
-      <div>
-        <label for="nr-intro" class="field-label">{t(locale, 'introMessage')}</label>
-        <textarea id="nr-intro" rows="2" bind:value={newIntro}></textarea>
-        <span class="field-hint">{t(locale, 'introMessageHint')}</span>
-      </div>
-    {/if}
-
-    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+    <div class="dialog-footer">
       <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(createDialog)}>{t(locale, 'cancel')}</button>
       <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
         {busy ? t(locale, 'saving') : t(locale, 'save')}
@@ -370,9 +374,20 @@
   </form>
 </dialog>
 
-<dialog bind:this={splitDialog} {@attach modalDialog({ lightDismiss: false })} aria-labelledby="split-title">
-  <div class="space-y-4">
-    <h1 id="split-title" class="text-xl font-bold">{t(locale, 'saveCodeTitle')}</h1>
+<dialog bind:this={splitDialog} {@attach modalDialog({ lightDismiss: false })} class="dialog-compact" aria-labelledby="split-title">
+  <div class="dialog-header">
+    <h1 id="split-title" class="text-lg sm:text-xl font-bold">{t(locale, 'saveCodeTitle')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(splitDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <div class="dialog-body space-y-4">
     <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'saveCodeDesc')}</p>
 
     <div class="card-muted space-y-2.5" style="border-color: color-mix(in oklab, var(--warn) 45%, transparent); background-color: var(--warn-soft)">
@@ -396,9 +411,9 @@
         <div class="font-mono text-xs break-all select-all p-2.5 rounded-lg" style="background-color: var(--card-muted)">{issuedSplitA}</div>
       </div>
     </details>
+  </div>
 
-    <div class="flex justify-end pt-2">
-      <button type="button" class="btn btn-primary" onclick={() => closeDialog(splitDialog)}>{t(locale, 'close')}</button>
-    </div>
+  <div class="dialog-footer">
+    <button type="button" class="btn btn-primary w-full sm:w-auto" onclick={() => closeDialog(splitDialog)}>{t(locale, 'close')}</button>
   </div>
 </dialog>

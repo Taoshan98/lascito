@@ -10,7 +10,8 @@
     Users,
   } from '@lucide/svelte';
   import { apiFetch, setCsrfToken } from './lib/api';
-  import { applyHtmlLang, t, type Locale } from './lib/i18n';
+  import { applyHtmlLang, getInitialLocale, t, type Locale } from './lib/i18n';
+  import { initials } from './lib/labels';
   import SetupView from './views/SetupView.svelte';
   import LoginView from './views/LoginView.svelte';
   import DashboardView from './views/DashboardView.svelte';
@@ -35,7 +36,7 @@
 
   let urlPath = $state(typeof window !== 'undefined' ? window.location.pathname : '/');
   let urlSearch = $state(typeof window !== 'undefined' ? window.location.search : '');
-  let locale = $state<Locale>('it');
+  let locale = $state<Locale>(getInitialLocale());
   let loading = $state(true);
   let initialized = $state(false);
   let authenticated = $state(false);
@@ -48,6 +49,7 @@
     urlPath = u.pathname;
     urlSearch = u.search;
     window.scrollTo({ top: 0, behavior: 'instant' });
+    document.querySelector('.app-main')?.scrollTo({ top: 0, behavior: 'instant' });
   }
 
   function changeLocale(next: Locale) {
@@ -70,7 +72,9 @@
       totpRequired = Boolean(st.totp_required);
       owner = st.owner ?? null;
       if (st.csrf_token) setCsrfToken(st.csrf_token);
-      locale = st.locale || 'it';
+      if (st.initialized) {
+        locale = st.owner?.locale ?? st.locale ?? getInitialLocale();
+      }
       applyHtmlLang(locale);
     } finally {
       loading = false;
@@ -169,34 +173,30 @@
         </nav>
       </div>
 
-      <div class="space-y-3 pt-4 border-t" style="border-color: var(--border)">
-        <div class="flex items-center justify-between gap-2 px-1">
-          {#if owner?.username}
-            <span class="text-xs font-semibold truncate" style="color: var(--ink-muted)">{owner.username}</span>
-          {/if}
-          <div class="seg-toggle shrink-0" role="group" aria-label={t(locale, 'language')}>
-            <button
-              type="button"
-              class="seg-btn"
-              aria-pressed={locale === 'it'}
-              onclick={() => changeLocale('it')}
-            >
-              IT
-            </button>
-            <button
-              type="button"
-              class="seg-btn"
-              aria-pressed={locale === 'en'}
-              onclick={() => changeLocale('en')}
-            >
-              EN
-            </button>
-          </div>
-        </div>
+      <div class="sidebar-profile">
+        <button
+          type="button"
+          class="sidebar-profile-btn"
+          aria-current={urlPath === '/settings' && settingsTab === 'profile' ? 'page' : undefined}
+          aria-label={t(locale, 'openProfile')}
+          title={t(locale, 'tabProfile')}
+          onclick={() => navigate('/settings?tab=profile')}
+        >
+          <span class="avatar w-9 h-9 text-xs" aria-hidden="true">{initials(owner?.username ?? 'U')}</span>
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm font-semibold truncate" style="color: var(--ink)">{owner?.username ?? ''}</span>
+            <span class="block text-xs truncate" style="color: var(--ink-muted)">{owner?.email ?? ''}</span>
+          </span>
+        </button>
 
-        <button type="button" class="sidebar-link" onclick={logout}>
+        <button
+          type="button"
+          class="btn btn-ghost btn-icon shrink-0"
+          aria-label={t(locale, 'logout')}
+          title={t(locale, 'logout')}
+          onclick={logout}
+        >
           <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
-          <span>{t(locale, 'logout')}</span>
         </button>
       </div>
     </aside>
@@ -215,25 +215,16 @@
         <span>{t(locale, 'brand')}</span>
       </button>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <div class="seg-toggle" role="group" aria-label={t(locale, 'language')}>
-          <button
-            type="button"
-            class="seg-btn"
-            aria-pressed={locale === 'it'}
-            onclick={() => changeLocale('it')}
-          >
-            IT
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            aria-pressed={locale === 'en'}
-            onclick={() => changeLocale('en')}
-          >
-            EN
-          </button>
-        </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          class="avatar w-9 h-9 text-xs border-0 cursor-pointer"
+          aria-label={t(locale, 'openProfile')}
+          title={t(locale, 'tabProfile')}
+          onclick={() => navigate('/settings?tab=profile')}
+        >
+          {initials(owner?.username ?? 'U')}
+        </button>
 
         <button
           type="button"
@@ -262,6 +253,7 @@
           {locale}
           initialTab={settingsTab}
           {owner}
+          onLocaleChange={changeLocale}
           onAuthChange={refreshStatus}
         />
       {:else}
