@@ -5,7 +5,9 @@ pub mod notifications;
 pub mod portal;
 pub mod recipients;
 pub mod simulation;
+pub mod storage;
 pub mod switch;
+pub mod vault;
 
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +32,7 @@ use crate::storage::LocalEncryptedFsStore;
 
 #[derive(RustEmbed)]
 #[folder = "frontend/dist"]
-struct FrontendAssets;
+pub(crate) struct FrontendAssets;
 
 pub type PendingTotp = Arc<Mutex<Option<(String, Vec<String>)>>>;
 
@@ -220,6 +222,25 @@ pub fn build_router(state: AppState) -> Router {
             "/notifications/telegram/test",
             post(notifications::test_telegram),
         )
+        .route(
+            "/notifications/channels",
+            get(notifications::list_notification_channels)
+                .post(notifications::create_notification_channel),
+        )
+        .route(
+            "/notifications/channels/{id}",
+            put(notifications::update_notification_channel)
+                .delete(notifications::delete_notification_channel),
+        )
+        .route(
+            "/notifications/channels/test",
+            post(notifications::test_notification_channel),
+        )
+        // Storage (S3/R2/B2/MinIO encrypted mirror) & Offline Emergency USB Kit
+        .route("/storage/s3", get(storage::get_s3).put(storage::put_s3))
+        .route("/storage/s3/test", post(storage::test_s3))
+        .route("/storage/s3/sync", post(storage::sync_s3))
+        .route("/vault/emergency-kit", post(vault::export_emergency_kit))
         // Dry-Run Simulation
         .route("/simulation", get(simulation::get_status))
         .route("/simulation/start", post(simulation::start))
@@ -280,7 +301,7 @@ async fn static_or_spa(uri: Uri) -> Response {
             .into_response();
     }
 
-    if !path.is_empty() {
+    if !path.is_empty() && !path.starts_with("_kit/") {
         if let Some(file) = FrontendAssets::get(path) {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             let mut resp = (StatusCode::OK, file.data.into_owned()).into_response();

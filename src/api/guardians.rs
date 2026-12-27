@@ -12,6 +12,7 @@ use crate::api::{
 };
 use crate::crypto::sha256_hex;
 use crate::error::{AppError, AppResult};
+use crate::i18n::SupportedLocale;
 use crate::state_machine::{
     append_audit, guardian_pause, load_config, load_state, SwitchLifecycleState,
 };
@@ -67,11 +68,12 @@ pub async fn create(
     if name.is_empty() || !email.contains('@') {
         return Err(AppError::bad_request("valid name and email required"));
     }
-    let locale = if req.locale.as_deref() == Some("en") {
-        "en"
-    } else {
-        "it"
-    };
+    let locale = req
+        .locale
+        .as_deref()
+        .and_then(SupportedLocale::parse)
+        .unwrap_or(SupportedLocale::It)
+        .as_str();
     let id = Uuid::new_v4().to_string();
     let now = now_utc();
 
@@ -112,10 +114,11 @@ pub async fn update(
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
     require_not_locked(&state).await?;
 
-    let locale = if req.locale.as_deref() == Some("en") {
-        "en"
-    } else {
-        "it"
+    let locale = match req.locale.as_deref() {
+        Some(raw) => SupportedLocale::parse(raw)
+            .ok_or_else(|| AppError::bad_request(format!("unsupported locale: {}", raw)))?
+            .as_str(),
+        None => "it",
     };
     let now = now_utc();
     sqlx::query(
@@ -205,11 +208,16 @@ pub async fn inspect_token(
                 )
             })
             .unwrap_or_else(|| ("GUARDIAN_PINGED".to_string(), 0));
+        let owner_locale: String =
+            sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
+                .fetch_optional(&state.pool)
+                .await?
+                .unwrap_or_else(|| "en".to_string());
         return Ok(Json(json!({
             "simulation": true,
             "owner_name": owner_name,
             "guardian_name": "Simulated Guardian",
-            "locale": "it",
+            "locale": owner_locale,
             "switch_state": st,
             "can_pause": st == "GUARDIAN_PINGED" && pc < cfg.guardian_max_pauses,
             "pauses_remaining": (cfg.guardian_max_pauses - pc).max(0),

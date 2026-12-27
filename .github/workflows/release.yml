@@ -173,8 +173,10 @@ jobs:
           done
           docker buildx imagetools create "${TAG_ARGS[@]}" "${DIGEST_REFS[@]}"
           DIGEST="$(docker buildx imagetools inspect "$FIRST_TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          VERSION="${GITHUB_REF_NAME#v}"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
-          echo "Merged manifest digest: $DIGEST"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Merged manifest digest: $DIGEST (version: $VERSION)"
 
       - name: Attest image build provenance
         uses: actions/attest-build-provenance@v4
@@ -218,11 +220,11 @@ jobs:
             Multi-arch image (`linux/amd64`, `linux/arm64`) published to GHCR:
 
             ```bash
-            docker pull ghcr.io/taoshan98/lascito:${{ github.ref_name }}
+            docker pull ghcr.io/taoshan98/lascito:${{ steps.merge.outputs.version }}
             ```
 
             - **Digest:** `${{ steps.merge.outputs.digest }}`
             - **Verify provenance:**
               ```bash
-              gh attestation verify oci://ghcr.io/taoshan98/lascito:${{ github.ref_name }} --owner Taoshan98
+              gh attestation verify oci://ghcr.io/taoshan98/lascito:${{ steps.merge.outputs.version }} --owner Taoshan98
               ```

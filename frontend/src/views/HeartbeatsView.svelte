@@ -12,7 +12,7 @@
   import CopyButton from '../components/CopyButton.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { t, type Locale } from '../lib/i18n';
+  import { t, tf, type Locale } from '../lib/i18n';
   import { formatHeartbeatAction, formatHeartbeatKind } from '../lib/labels';
 
   let { locale }: { locale: Locale } = $props();
@@ -110,15 +110,10 @@
   -H "Authorization: Bearer ${issuedToken}"`);
 
   let snippetIos = $derived(
-    locale === 'it'
-      ? `1. Crea una nuova azione "Ottieni contenuto da URL"
-2. URL: ${origin}/api/v1/heartbeat
-3. Metodo: POST
-4. Intestazione: Authorization = Bearer ${issuedToken}`
-      : `1. Add action "Get Contents of URL"
-2. URL: ${origin}/api/v1/heartbeat
-3. Method: POST
-4. Header: Authorization = Bearer ${issuedToken}`,
+    tf(locale, 'iosShortcutSteps', {
+      url: `${origin}/api/v1/heartbeat`,
+      token: issuedToken,
+    }),
   );
 
   let activeSnippet = $derived(snippetTab === 'ha' ? snippetHa : snippetTab === 'curl' ? snippetCurl : snippetIos);

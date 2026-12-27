@@ -106,6 +106,8 @@ pub enum KeyEnvelope {
         field: String,
         #[serde(default)]
         share_hints: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_check: Option<String>,
     },
 }
 

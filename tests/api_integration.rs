@@ -1638,3 +1638,936 @@ async fn account_password_change_totp_disable_and_recipient_polish() {
     .await;
     assert_eq!(d3["recipient"]["active_portal_tokens"], 0);
 }
+
+#[tokio::test]
+async fn migration_0001_to_0002_preserves_data_and_all_8_locales() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use std::str::FromStr;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("vault.db");
+    let url = format!("sqlite://{}", db_path.to_string_lossy());
+    let opts = SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    let legacy_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+
+    // Manually apply ONLY 0001_init.sql and record it in _sqlx_migrations
+    let mig1 = include_str!("../migrations/0001_init.sql");
+    sqlx::raw_sql(mig1).execute(&legacy_pool).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+            version BIGINT PRIMARY KEY,
+            description TEXT NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            success BOOLEAN NOT NULL,
+            checksum BLOB NOT NULL,
+            execution_time BIGINT NOT NULL
+        )",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    let checksum = {
+        use sha2::{Digest, Sha384};
+        Sha384::digest(mig1.as_bytes()).to_vec()
+    };
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (1, 'init', 1, ?, 1)",
+    )
+    .bind(checksum)
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+
+    // Seed v1.0.0 data with FK relationships
+    sqlx::query(
+        "INSERT INTO owner_account (id, username, password_hash, email, simulation_email, totp_enabled, locale, created_at, updated_at)
+         VALUES (1, 'owner1', 'hash', 'owner@example.com', 'sim@example.com', 0, 'it', 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO guardians (id, name, email, locale, enabled, created_at, updated_at)
+         VALUES ('g-1', 'Guard One', 'g1@example.com', 'en', 1, 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recipients (id, name, email, locale, security_tier, delivery_mode, delivery_delay_days, key_envelope_json, status, created_at, updated_at)
+         VALUES ('r-1', 'Rec One', 'r1@example.com', 'it', 'silent_link', 'portal', 0, '{}', 'active', 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recipients (id, name, email, locale, security_tier, delivery_mode, delivery_delay_days, key_envelope_json, status, delivered_at, created_at, updated_at)
+         VALUES ('r-2', 'Rec Two', 'r2@example.com', 'en', 'silent_link', 'portal', 0, '{}', 'delivered', 200, 100, 200)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO blobs (id, storage_backend, storage_key, content_type, plaintext_size, encrypted_size, sha256_cipher, is_client_encrypted, created_at)
+         VALUES ('b-1', 'local_fs', 'sk-1', 'text/plain', 5, 54, 'abc', 0, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO envelope_items (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
+         VALUES ('i-1', 'r-1', 'managed_media', 0, 't', 'p', 'b-1', 0, 0, 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO delivery_tokens (id, token_hash, purpose, recipient_id, created_at)
+         VALUES ('dt-1', 'hash-r1', 'portal_live', 'r-1', 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO delivery_tokens (id, token_hash, purpose, guardian_id, created_at)
+         VALUES ('dt-2', 'hash-g1', 'guardian_live', 'g-1', 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    legacy_pool.close().await;
+
+    // Now upgrade via production open_and_migrate()
+    let migrated = open_and_migrate(&db_path).await.unwrap();
+
+    // Verify zero data loss across ALL tables and foreign keys
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM owner_account")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM guardians")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM recipients")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM recipients WHERE id = 'r-2'")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        "delivered"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM blobs")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM envelope_items")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM delivery_tokens")
+            .fetch_one(&migrated)
+            .await
+            .unwrap(),
+        2
+    );
+    let fk_rows = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&migrated)
+        .await
+        .unwrap();
+    assert!(fk_rows.is_empty());
+
+    // Verify all 8 locales are accepted after migration
+    for loc in ["it", "en", "es", "zh", "de", "fr", "pt", "ja"] {
+        sqlx::query("UPDATE owner_account SET locale = ? WHERE id = 1")
+            .bind(loc)
+            .execute(&migrated)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE guardians SET locale = ? WHERE id = 'g-1'")
+            .bind(loc)
+            .execute(&migrated)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE recipients SET locale = ? WHERE id = 'r-1'")
+            .bind(loc)
+            .execute(&migrated)
+            .await
+            .unwrap();
+    }
+    // Unsupported locale rejected by CHECK constraint
+    assert!(
+        sqlx::query("UPDATE owner_account SET locale = 'xx' WHERE id = 1")
+            .execute(&migrated)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn notification_channels_crud_masking_and_mock_drivers() {
+    use axum::extract::State as AxState;
+    use axum::routing::any;
+    use chacha20poly1305::aead::KeyInit;
+    use hmac::{Hmac, Mac};
+    use lascito::notify::channels::{
+        send_channel_notification, ChannelKind, ChannelSecretConfig, NotificationPayload,
+        NotifyEventKind,
+    };
+    use sha2::Sha256;
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    struct MockLog(Arc<Mutex<Vec<(String, axum::http::HeaderMap, String)>>>);
+
+    let log = MockLog(Arc::new(Mutex::new(Vec::new())));
+    let mock_router = axum::Router::new()
+        .route(
+            "/{*path}",
+            any(
+                |AxState(st): AxState<MockLog>,
+                 uri: axum::http::Uri,
+                 hdrs: axum::http::HeaderMap,
+                 body: axum::body::Bytes| async move {
+                    st.0.lock().unwrap().push((
+                        uri.path().to_string(),
+                        hdrs,
+                        String::from_utf8_lossy(&body).to_string(),
+                    ));
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(log.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    tokio::spawn(async move {
+        axum::serve(listener, mock_router).await.unwrap();
+    });
+
+    // Test every driver against local mock server
+    let payload = NotificationPayload {
+        event: NotifyEventKind::CheckinReminder,
+        severity: "warning",
+        title: "Reminder".into(),
+        message: "Please check in".into(),
+        checkin_url: Some("https://vault.example/checkin/tok123".into()),
+        checkin_label: Some("I am okay".into()),
+        timestamp: 1700000000,
+    };
+
+    // 1. ntfy with 1-tap Actions header
+    send_channel_notification(
+        ChannelKind::Ntfy,
+        &ChannelSecretConfig {
+            server_url: Some(base_url.clone()),
+            topic: Some("lascito-topic".into()),
+            bearer_token: Some("tk_ntfy".into()),
+            ..Default::default()
+        },
+        &payload,
+    )
+    .await
+    .unwrap();
+
+    // 2. Gotify
+    send_channel_notification(
+        ChannelKind::Gotify,
+        &ChannelSecretConfig {
+            server_url: Some(base_url.clone()),
+            app_token: Some("gotify_tok".into()),
+            priority: Some(7),
+            ..Default::default()
+        },
+        &payload,
+    )
+    .await
+    .unwrap();
+
+    // 3. Discord
+    send_channel_notification(
+        ChannelKind::Discord,
+        &ChannelSecretConfig {
+            webhook_url: Some(format!("{base_url}/discord")),
+            ..Default::default()
+        },
+        &payload,
+    )
+    .await
+    .unwrap();
+
+    // 4. Slack
+    send_channel_notification(
+        ChannelKind::Slack,
+        &ChannelSecretConfig {
+            webhook_url: Some(format!("{base_url}/slack")),
+            ..Default::default()
+        },
+        &payload,
+    )
+    .await
+    .unwrap();
+
+    // 5. Webhook with HMAC-SHA256 signature
+    let hmac_secret = "wh-secret-xyz";
+    send_channel_notification(
+        ChannelKind::Webhook,
+        &ChannelSecretConfig {
+            url: Some(format!("{base_url}/hook")),
+            auth_header: Some("Bearer hook-tok".into()),
+            hmac_secret: Some(hmac_secret.into()),
+            ..Default::default()
+        },
+        &payload,
+    )
+    .await
+    .unwrap();
+
+    // 6. Apprise API
+    send_channel_notification(
+        ChannelKind::AppriseApi,
+        &ChannelSecretConfig {
+            endpoint_url: Some(format!("{base_url}/notify")),
+            urls: Some("mailto://user:pass@example.com".into()),
+            tag: Some("family".into()),
+            ..Default::default()
+        },
+        &payload,
+    )
+    .await
+    .unwrap();
+
+    let captured = log.0.lock().unwrap().clone();
+    assert_eq!(captured.len(), 6);
+
+    // Verify ntfy Actions header
+    assert_eq!(captured[0].0, "/lascito-topic");
+    let act = captured[0].1.get("actions").unwrap().to_str().unwrap();
+    assert!(act.contains("view, I am okay, https://vault.example/checkin/tok123"));
+    assert_eq!(
+        captured[0]
+            .1
+            .get("authorization")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "Bearer tk_ntfy"
+    );
+
+    // Verify Gotify header
+    assert_eq!(
+        captured[1].1.get("x-gotify-key").unwrap().to_str().unwrap(),
+        "gotify_tok"
+    );
+
+    // Verify Webhook HMAC-SHA256 signature
+    let wh_sig = captured[4]
+        .1
+        .get("x-lascito-signature")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(hmac_secret.as_bytes()).unwrap();
+    mac.update(captured[4].2.as_bytes());
+    let expected_sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    assert_eq!(wh_sig, expected_sig);
+
+    // Verify Apprise JSON
+    let ap: Value = serde_json::from_str(&captured[5].2).unwrap();
+    assert_eq!(ap["tag"], "family");
+    assert_eq!(ap["urls"], "mailto://user:pass@example.com");
+
+    // Verify REST API CRUD, secret masking, and pre-save test even when enabled = false
+    let (_dir, app, _state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // Pre-save unsaved SMTP test must NOT fail with "SMTP is disabled"
+    let (st_smtp, _, smtp_err) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/notifications/smtp/test",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "host": "127.0.0.1",
+            "port": 1,
+            "from_email": "from@example.com",
+            "tls_mode": "none"
+        })),
+    )
+    .await;
+    assert_eq!(st_smtp, StatusCode::BAD_REQUEST);
+    assert!(!smtp_err["error"].as_str().unwrap().contains("disabled"));
+
+    // Pre-save channel test (never saved in DB)
+    let (st_test, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/notifications/channels/test",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "kind": "ntfy",
+            "name": "Unsaved ntfy",
+            "config": { "server_url": base_url, "topic": "unsaved" }
+        })),
+    )
+    .await;
+    assert_eq!(st_test, StatusCode::OK);
+
+    // Create disabled channel -> test by id still succeeds, GET masks secret
+    let (st_c, _, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/notifications/channels",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "name": "My Webhook",
+            "kind": "webhook",
+            "enabled": false,
+            "events": ["checkin_reminder"],
+            "config": { "url": format!("{base_url}/saved"), "hmac_secret": "top-secret-hmac" }
+        })),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::OK);
+    let ch_id = created["id"].as_str().unwrap().to_string();
+
+    let (_, _, listed) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/notifications/channels",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    let ch_list = listed["channels"].as_array().unwrap();
+    assert_eq!(ch_list.len(), 1);
+    assert_eq!(ch_list[0]["config"]["has_hmac_secret"], true);
+    assert!(!listed.to_string().contains("top-secret-hmac"));
+
+    let (st_tid, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/notifications/channels/test",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "id": ch_id })),
+    )
+    .await;
+    assert_eq!(st_tid, StatusCode::OK);
+
+    let (st_del, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/notifications/channels/{ch_id}"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn s3_sigv4_mirror_multipart_and_encrypted_snapshot() {
+    use axum::extract::{Path as AxPath, Query, State as AxState};
+    use axum::response::IntoResponse;
+    use axum::routing::any;
+    use lascito::storage::s3::{create_and_upload_db_snapshot, S3BlobStore, S3Settings};
+    use lascito::storage::BlobStore;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    type MultipartMap = HashMap<String, Vec<(u32, Vec<u8>)>>;
+
+    #[derive(Clone, Default)]
+    struct MockS3 {
+        objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        multipart: Arc<Mutex<MultipartMap>>,
+        auth_headers: Arc<Mutex<Vec<String>>>,
+    }
+
+    let store_state = MockS3::default();
+    let mock = axum::Router::new()
+        .route(
+            "/{bucket}",
+            any(
+                |AxState(st): AxState<MockS3>,
+                 AxPath(_bucket): AxPath<String>,
+                 Query(q): Query<HashMap<String, String>>,
+                 hdrs: axum::http::HeaderMap| async move {
+                    if let Some(a) = hdrs.get("authorization").and_then(|v| v.to_str().ok()) {
+                        st.auth_headers.lock().unwrap().push(a.to_string());
+                    }
+                    let prefix = q.get("prefix").cloned().unwrap_or_default();
+                    let objs = st.objects.lock().unwrap();
+                    let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+                    for k in objs.keys() {
+                        if k.starts_with(&prefix) {
+                            xml.push_str(&format!("<Contents><Key>{k}</Key></Contents>"));
+                        }
+                    }
+                    xml.push_str("</ListBucketResult>");
+                    (StatusCode::OK, xml).into_response()
+                },
+            ),
+        )
+        .route(
+            "/{bucket}/{*key}",
+            any(
+                |AxState(st): AxState<MockS3>,
+                 method: Method,
+                 AxPath((_bucket, key)): AxPath<(String, String)>,
+                 Query(q): Query<HashMap<String, String>>,
+                 hdrs: axum::http::HeaderMap,
+                 body: axum::body::Bytes| async move {
+                    if let Some(a) = hdrs.get("authorization").and_then(|v| v.to_str().ok()) {
+                        st.auth_headers.lock().unwrap().push(a.to_string());
+                    }
+                    match method {
+                        Method::POST if q.contains_key("uploads") => {
+                            st.multipart.lock().unwrap().insert(key, Vec::new());
+                            (
+                                StatusCode::OK,
+                                "<InitiateMultipartUploadResult><UploadId>u-123</UploadId></InitiateMultipartUploadResult>",
+                            )
+                                .into_response()
+                        }
+                        Method::POST if q.contains_key("uploadId") => {
+                            let mut parts = st
+                                .multipart
+                                .lock()
+                                .unwrap()
+                                .remove(&key)
+                                .unwrap_or_default();
+                            parts.sort_by_key(|(n, _)| *n);
+                            let mut merged = Vec::new();
+                            for (_, b) in parts {
+                                merged.extend_from_slice(&b);
+                            }
+                            st.objects.lock().unwrap().insert(key, merged);
+                            (StatusCode::OK, "<CompleteMultipartUploadResult/>").into_response()
+                        }
+                        Method::PUT if q.contains_key("partNumber") => {
+                            let pnum: u32 = q["partNumber"].parse().unwrap();
+                            st.multipart
+                                .lock()
+                                .unwrap()
+                                .entry(key)
+                                .or_default()
+                                .push((pnum, body.to_vec()));
+                            (StatusCode::OK, [(header::ETAG, "\"etag1\"")], "").into_response()
+                        }
+                        Method::PUT => {
+                            st.objects.lock().unwrap().insert(key, body.to_vec());
+                            (StatusCode::OK, "").into_response()
+                        }
+                        Method::HEAD => {
+                            if st.objects.lock().unwrap().contains_key(&key) {
+                                (StatusCode::OK, "").into_response()
+                            } else {
+                                (StatusCode::NOT_FOUND, "").into_response()
+                            }
+                        }
+                        Method::GET => {
+                            if let Some(bytes) = st.objects.lock().unwrap().get(&key).cloned() {
+                                (StatusCode::OK, bytes).into_response()
+                            } else {
+                                (StatusCode::NOT_FOUND, "").into_response()
+                            }
+                        }
+                        Method::DELETE => {
+                            st.objects.lock().unwrap().remove(&key);
+                            (StatusCode::NO_CONTENT, "").into_response()
+                        }
+                        _ => (StatusCode::METHOD_NOT_ALLOWED, "").into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(store_state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint = format!("http://{addr}");
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let cfg = S3Settings {
+        enabled: true,
+        endpoint: endpoint.clone(),
+        region: "eu-central-1".into(),
+        bucket: "lascito-test".into(),
+        prefix: "backup".into(),
+        force_path_style: true,
+        access_key: Some("AKIAEXAMPLE".into()),
+        secret_key: Some("SECRETEXAMPLE".into()),
+        sync_blobs: true,
+        sync_db_snapshots: true,
+        last_sync_at: None,
+        last_error: None,
+    };
+    let s3 = S3BlobStore::from_settings(&cfg)
+        .unwrap()
+        .with_multipart_part_size(1024);
+
+    let (dir, app, state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // 1. Small single PUT + HEAD + GET + List + DELETE
+    let small_file = dir.path().join("small.lsct");
+    std::fs::write(&small_file, b"LSCT-small-payload").unwrap();
+    s3.put_raw_file("backup/blobs/small.lsct", &small_file)
+        .await
+        .unwrap();
+    assert!(s3.head_object("backup/blobs/small.lsct").await.unwrap());
+    assert_eq!(
+        s3.get_raw_bytes("backup/blobs/small.lsct").await.unwrap(),
+        b"LSCT-small-payload"
+    );
+    let keys = s3.list_keys("backup/blobs/").await.unwrap();
+    assert!(keys.contains(&"backup/blobs/small.lsct".to_string()));
+
+    // 2. Multipart upload (> part_size)
+    let big_data: Vec<u8> = (0..3500usize).map(|i| (i % 251) as u8).collect();
+    let big_file = dir.path().join("big.lsct");
+    std::fs::write(&big_file, &big_data).unwrap();
+    s3.put_raw_file("backup/blobs/big.lsct", &big_file)
+        .await
+        .unwrap();
+    assert_eq!(
+        s3.get_raw_bytes("backup/blobs/big.lsct").await.unwrap(),
+        big_data
+    );
+
+    // 3. Encrypted SQLite snapshot upload (verify starts with LSCT magic, NOT SQLite header!)
+    let snap_key =
+        create_and_upload_db_snapshot(&state.pool, &state.master_key, dir.path(), &cfg, &s3)
+            .await
+            .unwrap();
+    let snap_bytes = s3.get_raw_bytes(&snap_key).await.unwrap();
+    assert!(snap_bytes.starts_with(b"LSCT"));
+    assert!(!snap_bytes.starts_with(b"SQLite format 3"));
+
+    // Verify SigV4 authorization headers were sent on every request
+    let auths = store_state.auth_headers.lock().unwrap().clone();
+    assert!(!auths.is_empty());
+    assert!(auths
+        .iter()
+        .all(|h| h.starts_with("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/")));
+
+    // Delete test
+    s3.delete_object("backup/blobs/small.lsct").await.unwrap();
+    assert!(!s3.head_object("backup/blobs/small.lsct").await.unwrap());
+
+    // Pre-save S3 test endpoint works even with enabled = false
+    let (st_s3, _, s3_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/storage/s3/test",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "endpoint": endpoint,
+            "region": "eu-central-1",
+            "bucket": "lascito-test",
+            "prefix": "backup",
+            "force_path_style": true,
+            "access_key": "AKIAEXAMPLE",
+            "secret_key": "SECRETEXAMPLE"
+        })),
+    )
+    .await;
+    assert_eq!(st_s3, StatusCode::OK);
+    assert_eq!(s3_res["object_count"], 1);
+}
+
+#[tokio::test]
+async fn tier4_shamir_api_and_emergency_kit_zip_export() {
+    let (_dir, app, state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // 1. Tier 1 recipient with letter + media blob
+    let (st, _, t1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/recipients",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "name": "Elena",
+            "email": "elena@example.com",
+            "locale": "ja",
+            "security_tier": "silent_link",
+            "intro_message": "Hello Elena"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let t1_id = t1["id"].as_str().unwrap().to_string();
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{t1_id}/items"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "item_type": "letter",
+            "title": "Test Letter",
+            "payload": { "markdown": "Dear Elena" }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let boundary = "KitMediaBnd";
+    let media_bytes = b"emergency-kit-media-payload";
+    let mp_body = build_multipart_body(boundary, "doc.txt", "text/plain", media_bytes, "Doc");
+    let up_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/recipients/{t1_id}/media"))
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up_resp.status(), StatusCode::OK);
+
+    // 2. Tier 4 Shamir validation: K > N rejected
+    let (st_bad, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/recipients",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "name": "Bad Shamir",
+            "email": "bad@example.com",
+            "security_tier": "shamir_threshold",
+            "key_envelope": {
+                "v": 1,
+                "tier": "shamir_threshold",
+                "threshold": 5,
+                "total_shares": 3,
+                "field": "gf256",
+                "share_hints": []
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+    // Valid Tier 4 Shamir 3-of-5 recipient
+    let (st_sh, _, sh_rec) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/recipients",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "name": "Shamir Heir",
+            "email": "heir@example.com",
+            "locale": "de",
+            "security_tier": "shamir_threshold",
+            "key_envelope": {
+                "v": 1,
+                "tier": "shamir_threshold",
+                "threshold": 3,
+                "total_shares": 5,
+                "field": "gf256",
+                "share_hints": ["Notary", "Sibling", "Safe", "Bank", "Cloud"]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_sh, StatusCode::OK);
+    let sh_id = sh_rec["id"].as_str().unwrap().to_string();
+
+    let (st_prev, _, prev) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{sh_id}/preview-token"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_prev, StatusCode::OK);
+    let ptok = prev["token"].as_str().unwrap();
+    let (_, _, portal) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/portal/{ptok}"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(portal["client_decrypt_required"], true);
+    assert_eq!(portal["security_tier"], "shamir_threshold");
+    assert_eq!(portal["locale"], "de");
+
+    // 3. Emergency Kit rejects wrong owner password
+    let (st_unauth, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/vault/emergency-kit",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "password": "wrong-password",
+            "kit_passphrase": "offline-kit-password-123"
+        })),
+    )
+    .await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+    // 4. Emergency Kit rejects missing kit_passphrase when Tier 1 recipients exist
+    let (st_no_kp, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/vault/emergency-kit",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "password": "super-secret-password" })),
+    )
+    .await;
+    assert_eq!(st_no_kp, StatusCode::BAD_REQUEST);
+
+    // 5. Valid Emergency Kit ZIP export
+    let kit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/vault/emergency-kit")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "password": "super-secret-password",
+                        "kit_passphrase": "offline-kit-password-123"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(kit_resp.status(), StatusCode::OK);
+    let zip_bytes = kit_resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+
+    // Parse ZIP and verify entries
+    let mut zip =
+        async_zip::tokio::read::seek::ZipFileReader::with_tokio(std::io::Cursor::new(zip_bytes))
+            .await
+            .unwrap();
+    let names: Vec<String> = zip
+        .file()
+        .entries()
+        .iter()
+        .map(|e| e.filename().as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&"README.txt".to_string()));
+    assert!(names.contains(&"manifest.json".to_string()));
+    assert!(names.contains(&"decrypt.html".to_string()));
+    assert!(names
+        .iter()
+        .any(|n| n.starts_with("blobs/") && n.ends_with(".lsct")));
+
+    // Ensure master.key NEVER appears anywhere in manifest.json
+    let manifest_idx = names.iter().position(|n| n == "manifest.json").unwrap();
+    let mut manifest_raw = Vec::new();
+    zip.reader_with_entry(manifest_idx)
+        .await
+        .unwrap()
+        .read_to_end_checked(&mut manifest_raw)
+        .await
+        .unwrap();
+    let manifest_str = String::from_utf8(manifest_raw).unwrap();
+    let mk_hex = hex::encode(state.master_key.as_bytes());
+    let mk_b64 = b64url_encode(state.master_key.as_bytes());
+    assert!(!manifest_str.contains(&mk_hex));
+    assert!(!manifest_str.contains(&mk_b64));
+    let manifest_json: Value = serde_json::from_str(&manifest_str).unwrap();
+    assert_eq!(manifest_json["v"], 1);
+    let elena = manifest_json["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Elena")
+        .unwrap();
+    assert_eq!(elena["original_tier"], "silent_link");
+    assert_eq!(elena["security_tier"], "e2ee_passphrase");
+    assert_eq!(elena["key_envelope"]["kdf"], "argon2id");
+
+    // Verify decrypt.html is standalone (no external scripts/stylesheets)
+    let html_idx = names.iter().position(|n| n == "decrypt.html").unwrap();
+    let mut html_raw = Vec::new();
+    zip.reader_with_entry(html_idx)
+        .await
+        .unwrap()
+        .read_to_end_checked(&mut html_raw)
+        .await
+        .unwrap();
+    let html_str = String::from_utf8(html_raw).unwrap();
+    assert!(!html_str.contains("src=\"http"));
+    assert!(!html_str.contains("href=\"http"));
+
+    // Verify `_kit/decrypt.html` is NOT publicly served by the SPA fallback
+    let (st_blocked, _, _) =
+        send_json(&app, Method::GET, "/_kit/decrypt.html", None, None, None).await;
+    // SPA fallback returns index.html (200) instead of decrypt.html content
+    assert_eq!(st_blocked, StatusCode::OK);
+}

@@ -3,10 +3,14 @@
   import {
     ChevronRight,
     Clock,
+    FileText,
+    Globe,
     KeyRound,
     Layers,
     Mail,
     Plus,
+    Printer,
+    Share2,
     Shield,
     Users,
     X,
@@ -17,8 +21,10 @@
   import { apiFetch } from '../lib/api';
   import { encryptItemField, randomBytes, wrapDekWithPassphrase } from '../lib/crypto';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { t, type Locale } from '../lib/i18n';
+  import { SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
   import { formatRecipientStatus, formatTier, initials } from '../lib/labels';
+  import { setSessionDek } from '../lib/sessionKeys';
+  import { SHAMIR_KEY_CHECK_VALUE, splitSecret } from '../lib/shamir';
 
   let { locale, navigate }: { locale: Locale; navigate: (p: string) => void } = $props();
 
@@ -26,7 +32,7 @@
     id: string;
     name: string;
     email: string;
-    locale: 'it' | 'en';
+    locale: Locale;
     security_tier: string;
     delivery_delay_days: number;
     status: string;
@@ -40,6 +46,7 @@
   let createError = $state('');
   let createDialog: HTMLDialogElement | undefined = $state();
   let splitDialog: HTMLDialogElement | undefined = $state();
+  let shamirDialog: HTMLDialogElement | undefined = $state();
 
   let newName = $state('');
   let newEmail = $state('');
@@ -52,13 +59,33 @@
   let newPartBHint = $state('');
   let newPassphrase = $state('');
   let newPassHint = $state('');
+  let shamirK = $state(2);
+  let shamirN = $state(3);
+  let shamirHints = $state<string[]>(['', '', '']);
   let busy = $state(false);
 
   let issuedSplitA = $state('');
   let issuedSplitB = $state('');
+  let issuedShamirShares = $state<string[]>([]);
+  let issuedShamirHints = $state<string[]>([]);
+  let issuedShamirK = $state(2);
+  let issuedShamirName = $state('');
+  let issuedShamirRecipientId = $state('');
 
   $effect(() => {
     newLocale = locale;
+  });
+
+  $effect(() => {
+    const n = Math.min(10, Math.max(2, Number(shamirN) || 3));
+    if (shamirN !== n) shamirN = n;
+    if (shamirK > n) shamirK = n;
+    if (shamirK < 2) shamirK = 2;
+    if (shamirHints.length !== n) {
+      const next = shamirHints.slice(0, n);
+      while (next.length < n) next.push('');
+      shamirHints = next;
+    }
   });
 
   async function load() {
@@ -85,15 +112,40 @@
       const id = crypto.randomUUID();
       let key_envelope: unknown = undefined;
       let introPayload: string | undefined = undefined;
+      let createdShamirShares: string[] = [];
+      let createdShamirDek: Uint8Array | null = null;
+      const createdName = newName.trim();
+      const k = Math.min(10, Math.max(2, Number(shamirK) || 2));
+      const n = Math.min(10, Math.max(k, Number(shamirN) || 3));
+      const hints = shamirHints.slice(0, n).map((h) => h.trim());
+
       if (newTier === 'e2ee_passphrase') {
         const dek = randomBytes(32);
         key_envelope = await wrapDekWithPassphrase(newPassphrase, id, dek, newPassHint || undefined);
         if (newIntro.trim()) {
           introPayload = encryptItemField(dek, id, 'intro', newIntro.trim());
         }
+      } else if (newTier === 'shamir_threshold') {
+        const dek = randomBytes(32);
+        createdShamirDek = dek;
+        createdShamirShares = splitSecret(dek, k, n);
+        const key_check = encryptItemField(dek, id, 'shamir:verify', SHAMIR_KEY_CHECK_VALUE);
+        key_envelope = {
+          v: 1,
+          tier: 'shamir_threshold',
+          threshold: k,
+          total_shares: n,
+          field: 'gf256',
+          share_hints: hints,
+          key_check,
+        };
+        if (newIntro.trim()) {
+          introPayload = encryptItemField(dek, id, 'intro', newIntro.trim());
+        }
       } else if (newTier !== 'e2ee_invite_xwing' && newIntro.trim()) {
         introPayload = newIntro.trim();
       }
+
       const res = await apiFetch<{ id: string; split_part_a?: string; split_part_b?: string }>('/recipients', {
         method: 'POST',
         body: JSON.stringify({
@@ -120,12 +172,23 @@
       newPartBHint = '';
       newPassphrase = '';
       newPassHint = '';
+      shamirK = 2;
+      shamirN = 3;
+      shamirHints = ['', '', ''];
       await load();
 
       if (res.split_part_a && res.split_part_b) {
         issuedSplitA = res.split_part_a;
         issuedSplitB = res.split_part_b;
         splitDialog?.showModal();
+      } else if (createdShamirShares.length > 0 && createdShamirDek) {
+        setSessionDek(res.id, createdShamirDek);
+        issuedShamirShares = createdShamirShares;
+        issuedShamirHints = hints;
+        issuedShamirK = k;
+        issuedShamirName = createdName;
+        issuedShamirRecipientId = res.id;
+        shamirDialog?.showModal();
       } else {
         navigate(`/recipients/${res.id}`);
       }
@@ -133,6 +196,31 @@
       createError = err instanceof Error ? err.message : String(err);
     } finally {
       busy = false;
+    }
+  }
+
+  async function finishShamirModal() {
+    const rid = issuedShamirRecipientId;
+    await closeDialog(shamirDialog);
+    if (rid) navigate(`/recipients/${rid}`);
+  }
+
+  function printShareCards() {
+    window.print();
+  }
+
+  function tierIcon(tier: string) {
+    switch (tier) {
+      case 'e2ee_passphrase':
+        return KeyRound;
+      case 'split_channel':
+        return Layers;
+      case 'e2ee_invite_xwing':
+        return Mail;
+      case 'shamir_threshold':
+        return Share2;
+      default:
+        return Shield;
     }
   }
 
@@ -161,6 +249,12 @@
       recommended: false,
       ...formatTier('e2ee_invite_xwing', locale),
     },
+    {
+      val: 'shamir_threshold',
+      icon: Share2,
+      recommended: false,
+      ...formatTier('shamir_threshold', locale),
+    },
   ]);
 
   function itemsLabel(count: number): string {
@@ -168,8 +262,7 @@
   }
 
   function delayLabel(days: number): string {
-    const unit = locale === 'it' ? (days === 1 ? 'giorno' : 'giorni') : (days === 1 ? 'day' : 'days');
-    return `+${days} ${unit}`;
+    return tf(locale, days === 1 ? 'delayDaysOne' : 'delayDaysMany', { n: days });
   }
 </script>
 
@@ -206,32 +299,67 @@
       </button>
     </div>
   {:else}
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {#each rows as r}
         {const tier = $derived(formatTier(r.security_tier, locale))}
         {const st = $derived(formatRecipientStatus(r.status, locale))}
-        <button type="button" class="card-interactive text-left space-y-4 w-full" onclick={() => navigate(`/recipients/${r.id}`)}>
-          <div class="flex items-start justify-between gap-3">
+        {const TIcon = $derived(tierIcon(r.security_tier))}
+        <button
+          type="button"
+          class="card-interactive recipient-card group text-left flex flex-col justify-between gap-4 w-full"
+          onclick={() => navigate(`/recipients/${r.id}`)}
+        >
+          <div class="flex items-start justify-between gap-3 w-full">
             <div class="flex items-center gap-3.5 min-w-0">
               <span class="avatar" aria-hidden="true">{initials(r.name)}</span>
               <div class="min-w-0">
-                <h2 class="font-bold text-base truncate">{r.name}</h2>
+                <h2 class="font-bold text-base truncate" style="color: var(--ink)">{r.name}</h2>
                 <p class="text-sm truncate" style="color: var(--ink-muted)">{r.email}</p>
               </div>
             </div>
-            <span class="pill pill-neutral shrink-0">{r.locale.toUpperCase()}</span>
+            {#if r.status === 'active'}
+              <span
+                class="mt-2 h-2.5 w-2.5 rounded-full shrink-0"
+                style="background-color: var(--safe)"
+                title={st.label}
+                aria-label={st.label}
+              ></span>
+            {:else}
+              <span class="pill pill-{st.tone} shrink-0 text-[0.7rem] py-0.5 px-2">{st.label}</span>
+            {/if}
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="pill pill-accent">{tier.name}</span>
-            <span class="pill pill-neutral tabular-nums">{itemsLabel(r.item_count)}</span>
-            {#if r.delivery_delay_days > 0}
-              <span class="pill pill-neutral tabular-nums">
-                <Clock size={12} strokeWidth={2} aria-hidden="true" />
-                <span>{delayLabel(r.delivery_delay_days)}</span>
+          <div class="pt-3.5 border-t flex flex-col gap-2.5 w-full" style="border-color: var(--border)">
+            <div class="flex items-center justify-between gap-2">
+              <span class="pill pill-accent py-0.5 px-2.5 text-xs">
+                <TIcon size={13} strokeWidth={1.9} aria-hidden="true" />
+                <span>{tier.name}</span>
               </span>
-            {/if}
-            <span class="pill pill-{st.tone}">{st.label}</span>
+              <ChevronRight
+                size={16}
+                strokeWidth={2}
+                class="shrink-0 transition-transform duration-150 group-hover:translate-x-0.5"
+                style="color: var(--ink-muted)"
+                aria-hidden="true"
+              />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs" style="color: var(--ink-muted)">
+              <span class="inline-flex items-center gap-1 tabular-nums">
+                <FileText size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{itemsLabel(r.item_count)}</span>
+              </span>
+              {#if r.delivery_delay_days > 0}
+                <span class="inline-flex items-center gap-1 tabular-nums">
+                  <Clock size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{delayLabel(r.delivery_delay_days)}</span>
+                </span>
+              {/if}
+              <span class="inline-flex items-center gap-1 uppercase">
+                <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{r.locale}</span>
+              </span>
+            </div>
           </div>
         </button>
       {/each}
@@ -258,7 +386,7 @@
         <AlertBanner kind="error" message={createError} {locale} onDismiss={() => (createError = '')} />
       {/if}
 
-      <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-start">
+      <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-start">
         <div class="space-y-4">
           <div class="grid gap-3.5 sm:grid-cols-2">
             <div>
@@ -275,8 +403,9 @@
             <div>
               <label for="nr-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
               <select id="nr-locale" bind:value={newLocale}>
-                <option value="it">Italiano</option>
-                <option value="en">English</option>
+                {#each SUPPORTED_LOCALES as item}
+                  <option value={item.code}>{item.nativeName}</option>
+                {/each}
               </select>
             </div>
             <div>
@@ -290,7 +419,7 @@
             <div class="grid gap-3.5 sm:grid-cols-2">
               <div>
                 <label for="nr-pin" class="field-label">{t(locale, 'softPin')}</label>
-                <input id="nr-pin" type="text" inputmode="numeric" placeholder="es. 1995" bind:value={newPin} />
+                <input id="nr-pin" type="text" inputmode="numeric" placeholder="1995" bind:value={newPin} />
                 <span class="field-hint">{t(locale, 'softPinHint')}</span>
               </div>
               <div>
@@ -324,6 +453,32 @@
               <div>
                 <label for="nr-phint" class="field-label">{t(locale, 'secretPhraseHint')}</label>
                 <input id="nr-phint" type="text" bind:value={newPassHint} />
+              </div>
+            </div>
+          {:else if newTier === 'shamir_threshold'}
+            <div class="card-muted space-y-3">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label for="nr-shamir-k" class="field-label">{t(locale, 'shamirThresholdLabel')}</label>
+                  <input id="nr-shamir-k" type="number" min="2" max={shamirN} bind:value={shamirK} />
+                </div>
+                <div>
+                  <label for="nr-shamir-n" class="field-label">{t(locale, 'shamirTotalLabel')}</label>
+                  <input id="nr-shamir-n" type="number" min="2" max="10" bind:value={shamirN} />
+                </div>
+              </div>
+              <div class="space-y-2">
+                <span class="field-label mb-0">{t(locale, 'shamirHintsLabel')}</span>
+                <div class="grid gap-2 sm:grid-cols-2">
+                  {#each shamirHints as _, i}
+                    <input
+                      type="text"
+                      aria-label={tf(locale, 'shamirShareCardTitle', { i: i + 1, n: shamirN })}
+                      placeholder={t(locale, 'shamirHintPlaceholder')}
+                      bind:value={shamirHints[i]}
+                    />
+                  {/each}
+                </div>
               </div>
             </div>
           {/if}
@@ -415,5 +570,51 @@
 
   <div class="dialog-footer">
     <button type="button" class="btn btn-primary w-full sm:w-auto" onclick={() => closeDialog(splitDialog)}>{t(locale, 'close')}</button>
+  </div>
+</dialog>
+
+<dialog bind:this={shamirDialog} {@attach modalDialog({ lightDismiss: false })} class="dialog-wide shamir-print-dialog" aria-labelledby="shamir-title">
+  <div class="dialog-header no-print">
+    <h1 id="shamir-title" class="text-lg sm:text-xl font-bold">{t(locale, 'shamirSharesTitle')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon"
+      aria-label={t(locale, 'close')}
+      onclick={finishShamirModal}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <div class="dialog-body space-y-4">
+    <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">
+      {tf(locale, 'shamirSharesDesc', { k: issuedShamirK, n: issuedShamirShares.length })}
+    </p>
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 shamir-print-grid">
+      {#each issuedShamirShares as share, idx}
+        <div class="card-muted shamir-share-card space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <strong class="text-xs block">{tf(locale, 'shamirShareCardTitle', { i: idx + 1, n: issuedShamirShares.length })}</strong>
+              {#if issuedShamirName || issuedShamirHints[idx]}
+                <span class="text-xs block truncate" style="color: var(--ink-muted)">
+                  {issuedShamirName}{issuedShamirHints[idx] ? ` · ${issuedShamirHints[idx]}` : ''}
+                </span>
+              {/if}
+            </div>
+            <span class="no-print"><CopyButton text={share} {locale} /></span>
+          </div>
+          <div class="font-mono text-xs break-all select-all p-2 rounded-lg" style="background-color: var(--card)">{share}</div>
+        </div>
+      {/each}
+    </div>
+  </div>
+
+  <div class="dialog-footer no-print">
+    <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={printShareCards}>
+      <Printer size={16} strokeWidth={1.9} aria-hidden="true" />
+      <span>{t(locale, 'shamirPrintBtn')}</span>
+    </button>
+    <button type="button" class="btn btn-primary w-full sm:w-auto" onclick={finishShamirModal}>{t(locale, 'close')}</button>
   </div>
 </dialog>

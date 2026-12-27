@@ -17,7 +17,8 @@ use crate::crypto::{decrypt_db_field, random_token_b64url, sha256_hex};
 use crate::error::{AppError, AppResult};
 use crate::notify::templates::{
     load_tier1_direct_email_content, render_grace_email, render_guardian_email,
-    render_recipient_email, render_reminder_email,
+    render_recipient_email, render_reminder_email, simulation_complete_msg,
+    simulation_no_recipients_msg,
 };
 use crate::notify::{enqueue_email, DeliveryTarget};
 use crate::state_machine::append_audit;
@@ -246,19 +247,11 @@ pub async fn step(
             .await?;
 
             if rec_rows.is_empty() {
-                let text = if owner_locale == "en" {
-                    "Simulated delivery stage reached (no active recipients configured yet)."
-                } else {
-                    "Fase di consegna simulata raggiunta (nessun destinatario attivo ancora configurato)."
-                };
+                let (subj, text) = simulation_no_recipients_msg(&owner_locale);
                 (
                     "DELIVERING",
                     vec![SimMsg {
-                        subject: if owner_locale == "en" {
-                            "Envelope delivery preview".to_string()
-                        } else {
-                            "Anteprima consegna buste".to_string()
-                        },
+                        subject: subj.to_string(),
                         body_text: text.to_string(),
                         body_html: None,
                         portal_url: None,
@@ -332,17 +325,7 @@ pub async fn step(
             }
         }
         "DELIVERING" => {
-            let (subj, text) = if owner_locale == "en" {
-                (
-                    "Simulation complete",
-                    "In a live run, Lascito now locks the vault in read-only mode. Live state was NOT modified.",
-                )
-            } else {
-                (
-                    "Simulazione completata",
-                    "In un’esecuzione reale, Lascito ora blocca l’archivio in sola lettura. Lo stato reale NON è stato modificato.",
-                )
-            };
+            let (subj, text) = simulation_complete_msg(&owner_locale);
             (
                 "DELIVERED_LOCKED",
                 vec![SimMsg {

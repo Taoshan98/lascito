@@ -16,6 +16,7 @@ use crate::auth::{
 };
 use crate::crypto::{decrypt_db_field, encrypt_db_field};
 use crate::error::{AppError, AppResult};
+use crate::i18n::SupportedLocale;
 use crate::state_machine::{append_audit, emergency_unlock as sm_emergency_unlock, load_state};
 
 pub async fn status(State(state): State<AppState>, jar: CookieJar) -> AppResult<Json<Value>> {
@@ -118,10 +119,12 @@ pub async fn setup(
         .unwrap_or(email);
     validate_password_policy(&req.password).map_err(|e| AppError::bad_request(e.to_string()))?;
 
-    let locale = match req.locale.as_deref() {
-        Some("en") => "en",
-        _ => "it",
-    };
+    let locale = req
+        .locale
+        .as_deref()
+        .and_then(SupportedLocale::parse)
+        .unwrap_or(SupportedLocale::It)
+        .as_str();
 
     let pw_hash = hash_password(&req.password)?;
     let now = now_utc();
@@ -532,14 +535,10 @@ pub async fn update_profile(
     };
 
     let next_locale = match req.locale.as_deref() {
-        Some("en") => "en".to_string(),
-        Some("it") => "it".to_string(),
-        Some(other) => {
-            return Err(AppError::bad_request(format!(
-                "unsupported locale: {}",
-                other
-            )));
-        }
+        Some(raw) => SupportedLocale::parse(raw)
+            .ok_or_else(|| AppError::bad_request(format!("unsupported locale: {}", raw)))?
+            .as_str()
+            .to_string(),
         None => cur_locale,
     };
 

@@ -57,6 +57,10 @@
     applyHtmlLang(next);
   }
 
+  function isPublicRoute(pathname: string): boolean {
+    return /^\/(p|g|invite|checkin)\/[^/]+$/.test(pathname);
+  }
+
   async function refreshStatus() {
     try {
       const st = await apiFetch<{
@@ -76,6 +80,10 @@
         locale = st.owner?.locale ?? st.locale ?? getInitialLocale();
       }
       applyHtmlLang(locale);
+    } catch {
+      initialized = true;
+      authenticated = false;
+      owner = null;
     } finally {
       loading = false;
     }
@@ -95,7 +103,11 @@
       urlSearch = window.location.search;
     };
     window.addEventListener('popstate', onPop);
-    void refreshStatus();
+    if (isPublicRoute(window.location.pathname)) {
+      loading = false;
+    } else {
+      void refreshStatus();
+    }
     return () => window.removeEventListener('popstate', onPop);
   });
 

@@ -27,8 +27,9 @@
     type E2eeXWingEnvelope,
   } from '../lib/crypto';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { applyHtmlLang, t, type Locale } from '../lib/i18n';
+  import { applyHtmlLang, SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
   import { renderSafeMarkdown } from '../lib/sanitize';
+  import { combineShares, parseShare, SHAMIR_KEY_CHECK_VALUE, type ShamirThresholdEnvelope } from '../lib/shamir';
   import { buildDecryptedZip, sanitizeZipFilename, type ZipInputEntry } from '../lib/zip';
 
   let { token }: { token: string } = $props();
@@ -60,6 +61,7 @@
   }
 
   let data = $state<PortalResp | null>(null);
+  let activeLocale = $state<Locale>('en');
   let error = $state('');
   let pin = $state('');
   let partA = $state('');
@@ -68,6 +70,7 @@
   let passphrase = $state('');
   let xwingSeed = $state('');
   let backupPass = $state('');
+  let shamirInputs = $state<string[]>(['', '']);
   let unlockedDek = $state<Uint8Array | null>(null);
   let unlockedXWingSecret = $state<Uint8Array | null>(null);
   let itemDekCache = new Map<string, Uint8Array>();
@@ -81,6 +84,54 @@
   let lightboxDialog: HTMLDialogElement | undefined = $state();
 
   let isUnlockedClient = $derived(Boolean(unlockedDek || unlockedXWingSecret));
+  let shamirEnv = $derived(
+    data?.security_tier === 'shamir_threshold'
+      ? (data.key_envelope as unknown as ShamirThresholdEnvelope)
+      : null,
+  );
+
+  function switchLocale(next: Locale) {
+    activeLocale = next;
+    applyHtmlLang(next);
+  }
+
+  function shareStatus(raw: string, idx: number): { ok: boolean; label: string } | null {
+    const trimmed = raw.trim();
+    if (!trimmed || !shamirEnv) return null;
+    try {
+      const parsed = parseShare(trimmed);
+      if (parsed.threshold !== shamirEnv.threshold) {
+        return { ok: false, label: tf(activeLocale, 'shamirNeedKBadge', { k: shamirEnv.threshold }) };
+      }
+      const dup = shamirInputs.some((other, j) => {
+        if (j === idx || !other.trim()) return false;
+        try {
+          return parseShare(other).index === parsed.index;
+        } catch {
+          return false;
+        }
+      });
+      if (dup) return { ok: false, label: t(activeLocale, 'shamirDuplicateBadge') };
+      return { ok: true, label: tf(activeLocale, 'shamirValidBadge', { idx: parsed.index }) };
+    } catch {
+      return { ok: false, label: t(activeLocale, 'shamirInvalidBadge') };
+    }
+  }
+
+  let validShamirCount = $derived.by(() => {
+    if (!shamirEnv) return 0;
+    const seen = new Set<number>();
+    for (const raw of shamirInputs) {
+      if (!raw.trim()) continue;
+      try {
+        const p = parseShare(raw);
+        if (p.threshold === shamirEnv.threshold) seen.add(p.index);
+      } catch {
+        // ignore invalid share
+      }
+    }
+    return seen.size;
+  });
 
   async function loadInitial() {
     if (typeof window !== 'undefined' && window.location.hash.length > 1) {
@@ -89,7 +140,13 @@
     }
     try {
       data = await apiFetch<PortalResp>(`/portal/${token}`);
-      applyHtmlLang(data.locale);
+      activeLocale = data.locale;
+      applyHtmlLang(activeLocale);
+      if (data.security_tier === 'shamir_threshold') {
+        const env = data.key_envelope as unknown as ShamirThresholdEnvelope;
+        const k = Math.max(2, Number(env?.threshold) || 2);
+        shamirInputs = Array.from({ length: k }, () => '');
+      }
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
@@ -130,6 +187,15 @@
           data.recipient_id,
           data.key_envelope as unknown as E2eePassphraseEnvelope,
         );
+      } else if (data.security_tier === 'shamir_threshold' && shamirEnv) {
+        const dek = combineShares(shamirInputs);
+        if (shamirEnv.key_check) {
+          const check = decryptItemField(dek, data.recipient_id, 'shamir:verify', shamirEnv.key_check);
+          if (check !== SHAMIR_KEY_CHECK_VALUE) {
+            throw new Error('key_check mismatch');
+          }
+        }
+        unlockedDek = dek;
       } else if (data.security_tier === 'e2ee_invite_xwing') {
         const env = data.key_envelope as unknown as E2eeXWingEnvelope;
         let seed = xwingSeed.trim();
@@ -322,8 +388,23 @@
 </script>
 
 <main class="max-w-3xl mx-auto px-4 py-8 sm:py-16 space-y-6 sm:space-y-8">
+  <div class="flex justify-end">
+    <div class="w-36">
+      <label for="portal-lang" class="visually-hidden">{t(activeLocale, 'language')}</label>
+      <select
+        id="portal-lang"
+        value={activeLocale}
+        onchange={(e) => switchLocale((e.currentTarget as HTMLSelectElement).value as Locale)}
+      >
+        {#each SUPPORTED_LOCALES as item}
+          <option value={item.code}>{item.nativeName}</option>
+        {/each}
+      </select>
+    </div>
+  </div>
+
   {#if error}
-    <AlertBanner kind="error" message={error} locale={data?.locale ?? 'it'} onDismiss={() => (error = '')} />
+    <AlertBanner kind="error" message={error} locale={activeLocale} onDismiss={() => (error = '')} />
   {/if}
 
   {#if !data}
@@ -331,14 +412,14 @@
       <div class="brand-mark mx-auto w-11 h-11 rounded-2xl">
         <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
       </div>
-      <p class="text-sm" style="color: var(--ink-muted)">Loading…</p>
+      <p class="text-sm" style="color: var(--ink-muted)">{t(activeLocale, 'loading')}</p>
     </div>
   {:else}
     {#if data.preview}
       <AlertBanner
         kind="warning"
-        locale={data.locale}
-        message={`${data.simulation ? t(data.locale, 'portalSimNotice') : t(data.locale, 'portalPreviewNotice')}`}
+        locale={activeLocale}
+        message={`${data.simulation ? t(activeLocale, 'portalSimNotice') : t(activeLocale, 'portalPreviewNotice')}`}
       />
     {/if}
 
@@ -346,11 +427,9 @@
       <div class="brand-mark mx-auto w-12 h-12 rounded-2xl">
         <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
       </div>
-      <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">{t(data.locale, 'portalTitle')}</h1>
+      <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">{t(activeLocale, 'portalTitle')}</h1>
       <p class="text-base max-w-lg mx-auto leading-relaxed" style="color: var(--ink-muted)">
-        {data.locale === 'it'
-          ? `Caro/a ${data.recipient_name}, ${data.owner_name} ha preparato questa busta privata per te.`
-          : `Dear ${data.recipient_name}, ${data.owner_name} prepared this private envelope for you.`}
+        {tf(activeLocale, 'portalGreeting', { recipient: data.recipient_name, owner: data.owner_name })}
       </p>
     </header>
 
@@ -360,22 +439,22 @@
           <Lock size={16} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
           <span>
             {data.reason === 'pin_required'
-              ? t(data.locale, 'enterPinPrompt')
-              : t(data.locale, 'enterSplitPrompt')}
+              ? t(activeLocale, 'enterPinPrompt')
+              : t(activeLocale, 'enterSplitPrompt')}
           </span>
         </div>
 
         {#if data.reason === 'pin_required'}
           <div>
             <label for="p-pin" class="field-label">PIN</label>
-            <PasswordInput id="p-pin" locale={data.locale} required bind:value={pin} />
+            <PasswordInput id="p-pin" locale={activeLocale} required bind:value={pin} />
           </div>
         {:else if data.reason === 'split_channel_required'}
           <div>
             <label for="p-b" class="field-label">
-              {t(data.locale, 'personalCodeLabel')}
+              {t(activeLocale, 'personalCodeLabel')}
             </label>
-            <PasswordInput id="p-b" locale={data.locale} required bind:value={partB} />
+            <PasswordInput id="p-b" locale={activeLocale} required bind:value={partB} />
             {#if data.key_envelope.part_b_hint}
               <span class="field-hint">{String(data.key_envelope.part_b_hint)}</span>
             {/if}
@@ -385,16 +464,16 @@
             <details class="disclosure">
               <summary>
                 <ChevronRight size={15} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-                <span>{t(data.locale, 'linkCodeAuto')}</span>
+                <span>{t(activeLocale, 'linkCodeAuto')}</span>
               </summary>
               <div class="disclosure-body pt-3">
-                <label for="p-a" class="visually-hidden">{t(data.locale, 'linkCodeLabel')}</label>
+                <label for="p-a" class="visually-hidden">{t(activeLocale, 'linkCodeLabel')}</label>
                 <input id="p-a" type="text" required bind:value={partA} />
               </div>
             </details>
           {:else}
             <div>
-              <label for="p-a-req" class="field-label">{t(data.locale, 'linkCodeLabel')}</label>
+              <label for="p-a-req" class="field-label">{t(activeLocale, 'linkCodeLabel')}</label>
               <input id="p-a-req" type="text" required bind:value={partA} />
             </div>
           {/if}
@@ -402,48 +481,97 @@
 
         <button type="submit" class="btn btn-primary w-full" disabled={busy}>
           <LockOpen size={17} strokeWidth={1.9} aria-hidden="true" />
-          <span>{t(data.locale, 'openEnvelope')}</span>
+          <span>{t(activeLocale, 'openEnvelope')}</span>
         </button>
       </form>
     {:else if data.client_decrypt_required && !isUnlockedClient}
-      <form class="card max-w-md mx-auto p-5 sm:p-7 space-y-5" onsubmit={unlockClientE2ee}>
-        <div class="flex items-start gap-2.5 text-sm" style="color: var(--ink-muted)">
-          <Lock size={16} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
-          <span>
-            {data.security_tier === 'e2ee_passphrase'
-              ? t(data.locale, 'enterPhrasePrompt')
-              : t(data.locale, 'enterPersonalKeyPrompt')}
-          </span>
+      <form
+        class="card {shamirEnv ? 'max-w-2xl' : 'max-w-md'} mx-auto p-5 sm:p-7 space-y-5"
+        onsubmit={unlockClientE2ee}
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm" style="color: var(--ink-muted)">
+          <div class="flex items-start gap-2.5">
+            <Lock size={16} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
+            <span>
+              {#if data.security_tier === 'e2ee_passphrase'}
+                {t(activeLocale, 'enterPhrasePrompt')}
+              {:else if shamirEnv}
+                {tf(activeLocale, 'shamirUnlockPrompt', { k: shamirEnv.threshold, n: shamirEnv.total_shares })}
+              {:else}
+                {t(activeLocale, 'enterPersonalKeyPrompt')}
+              {/if}
+            </span>
+          </div>
+          {#if shamirEnv}
+            <span class="pill pill-neutral tabular-nums">
+              {tf(activeLocale, 'shamirProgress', { valid: validShamirCount, k: shamirEnv.threshold })}
+            </span>
+          {/if}
         </div>
 
         {#if data.security_tier === 'e2ee_passphrase'}
           <div>
-            <label for="zk-pw" class="field-label">{t(data.locale, 'secretPhrase')}</label>
-            <PasswordInput id="zk-pw" locale={data.locale} required bind:value={passphrase} />
+            <label for="zk-pw" class="field-label">{t(activeLocale, 'secretPhrase')}</label>
+            <PasswordInput id="zk-pw" locale={activeLocale} required bind:value={passphrase} />
             {#if data.key_envelope.passphrase_hint}
               <span class="field-hint">{String(data.key_envelope.passphrase_hint)}</span>
             {/if}
           </div>
+        {:else if shamirEnv}
+          <div class="grid gap-3 sm:grid-cols-2">
+            {#each shamirInputs as _, i}
+              {const st = $derived(shareStatus(shamirInputs[i], i))}
+              <div class="card-muted space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <label for="p-sh-{i}" class="field-label mb-0 text-xs">
+                    {tf(activeLocale, 'shamirShareCardTitle', { i: i + 1, n: shamirEnv.total_shares })}
+                    {#if shamirEnv.share_hints?.[i]}
+                      — {shamirEnv.share_hints[i]}
+                    {/if}
+                  </label>
+                  {#if st}
+                    <span class="pill {st.ok ? 'pill-safe' : 'pill-danger'} py-0 px-2 text-[0.7rem]">{st.label}</span>
+                  {/if}
+                </div>
+                <textarea
+                  id="p-sh-{i}"
+                  rows="2"
+                  class="font-mono text-xs"
+                  placeholder="LSCT-S1-{shamirEnv.threshold}-…"
+                  bind:value={shamirInputs[i]}
+                ></textarea>
+              </div>
+            {/each}
+          </div>
+          {#if shamirInputs.length < shamirEnv.total_shares}
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              onclick={() => (shamirInputs = [...shamirInputs, ''])}
+            >
+              {t(activeLocale, 'shamirAddShareBtn')}
+            </button>
+          {/if}
         {:else}
           <div>
-            <label for="zk-seed" class="field-label">{t(data.locale, 'personalKeyLabel')}</label>
+            <label for="zk-seed" class="field-label">{t(activeLocale, 'personalKeyLabel')}</label>
             <PasswordInput
               id="zk-seed"
-              locale={data.locale}
+              locale={activeLocale}
               bind:value={xwingSeed}
-              placeholder={data.key_envelope.encrypted_seed_backup ? t(data.locale, 'optional') : undefined}
+              placeholder={data.key_envelope.encrypted_seed_backup ? t(activeLocale, 'optional') : undefined}
             />
           </div>
           {#if data.key_envelope.encrypted_seed_backup}
             <div>
-              <label for="zk-bpw" class="field-label">{t(data.locale, 'backupPhraseAlt')}</label>
-              <PasswordInput id="zk-bpw" locale={data.locale} bind:value={backupPass} />
+              <label for="zk-bpw" class="field-label">{t(activeLocale, 'backupPhraseAlt')}</label>
+              <PasswordInput id="zk-bpw" locale={activeLocale} bind:value={backupPass} />
             </div>
           {/if}
         {/if}
 
         <button type="submit" class="btn btn-primary w-full" disabled={busy}>
-          {busy ? t(data.locale, 'loading') : t(data.locale, 'openEnvelope')}
+          {busy ? t(activeLocale, 'loading') : shamirEnv ? t(activeLocale, 'shamirReconstructBtn') : t(activeLocale, 'openEnvelope')}
         </button>
       </form>
     {:else}
@@ -462,12 +590,12 @@
           {#if !data.client_decrypt_required}
             <a href="/api/v1/portal/{token}/download.zip" class="btn btn-secondary btn-sm">
               <Download size={16} strokeWidth={1.9} aria-hidden="true" />
-              <span>{t(data.locale, 'portalDownloadZip')}</span>
+              <span>{t(activeLocale, 'portalDownloadZip')}</span>
             </a>
           {:else}
             <button type="button" class="btn btn-secondary btn-sm" disabled={zipping} onclick={downloadClientZip}>
               <Download size={16} strokeWidth={1.9} aria-hidden="true" />
-              <span>{zipping ? `${t(data.locale, 'preparingZip')} ${zipProgress}` : t(data.locale, 'portalDownloadZip')}</span>
+              <span>{zipping ? `${t(activeLocale, 'preparingZip')} ${zipProgress}` : t(activeLocale, 'portalDownloadZip')}</span>
             </button>
           {/if}
         </div>
@@ -502,14 +630,14 @@
               {#if payload.secret}
                 <div class="card-muted flex items-center justify-between gap-3">
                   <span class="font-mono text-sm break-all select-all">{String(payload.secret)}</span>
-                  <CopyButton text={String(payload.secret)} locale={data.locale} />
+                  <CopyButton text={String(payload.secret)} locale={activeLocale} />
                 </div>
               {/if}
             {:else if item.item_type === 'managed_media'}
               {#if item.is_client_encrypted && !decryptedMediaUrls[item.id]}
                 <button type="button" class="btn btn-secondary" onclick={() => decryptMediaBlob(item)}>
                   <LockOpen size={16} strokeWidth={1.9} aria-hidden="true" />
-                  <span>{t(data.locale, 'decryptAndOpen')} ({formatBytes(item.plaintext_size)})</span>
+                  <span>{t(activeLocale, 'decryptAndOpen')} ({formatBytes(item.plaintext_size)})</span>
                 </button>
               {:else if item.content_type?.startsWith('image/')}
                 <button
@@ -531,7 +659,7 @@
               {:else}
                 <a href={mediaUrl(item)} download={resolveTitle(item)} class="btn btn-secondary">
                   <Download size={16} strokeWidth={1.9} aria-hidden="true" />
-                  <span>{t(data.locale, 'downloadFile')} ({formatBytes(item.plaintext_size)})</span>
+                  <span>{t(activeLocale, 'downloadFile')} ({formatBytes(item.plaintext_size)})</span>
                 </a>
               {/if}
             {/if}
@@ -541,7 +669,7 @@
     {/if}
 
     <footer class="pt-6 text-center text-xs" style="color: var(--ink-muted)">
-      {t(data.locale, 'brand')}
+      {t(activeLocale, 'brand')}
     </footer>
   {/if}
 </main>
@@ -552,7 +680,7 @@
     <button
       type="button"
       class="btn btn-ghost btn-icon"
-      aria-label={t(data?.locale ?? 'it', 'close')}
+      aria-label={t(activeLocale, 'close')}
       onclick={() => closeDialog(lightboxDialog)}
     >
       <X size={20} strokeWidth={2} aria-hidden="true" />
@@ -565,7 +693,7 @@
   </div>
   <div class="dialog-footer">
     <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(lightboxDialog)}>
-      {t(data?.locale ?? 'it', 'close')}
+      {t(activeLocale, 'close')}
     </button>
   </div>
 </dialog>

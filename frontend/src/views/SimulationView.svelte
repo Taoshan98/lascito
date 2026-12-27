@@ -86,11 +86,11 @@
   }
 
   let steps = $derived([
-    { key: 'ARMED', label: locale === 'it' ? 'Attivo' : 'Active' },
-    { key: 'REMINDER', label: locale === 'it' ? 'Promemoria' : 'Reminders' },
-    { key: 'GRACE', label: locale === 'it' ? 'Attesa' : 'Grace' },
-    { key: 'GUARDIAN', label: locale === 'it' ? 'Contatti fidati' : 'Trusted contacts' },
-    { key: 'DELIVER', label: locale === 'it' ? 'Consegna' : 'Delivery' },
+    { key: 'ARMED', label: t(locale, 'simStepArmed') },
+    { key: 'REMINDER', label: t(locale, 'simStepReminder') },
+    { key: 'GRACE', label: t(locale, 'simStepGrace') },
+    { key: 'GUARDIAN', label: t(locale, 'simStepGuardian') },
+    { key: 'DELIVER', label: t(locale, 'simStepDeliver') },
   ]);
 
   function stageIndex(state: string | undefined): number {

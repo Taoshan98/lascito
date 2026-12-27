@@ -1,6 +1,8 @@
 //! Notifications: type-enforced simulation isolation, persistent SMTP outbox,
-//! periodic SMTP health monitor, bilingual HTML/text templates, and Telegram Bot alerts + 1-tap check-in.
+//! periodic SMTP health monitor, multilingual HTML/text templates,
+//! Telegram Bot alerts + 1-tap check-in, and universal multi-channel + Apprise API dispatch.
 
+pub mod channels;
 pub mod templates;
 
 use std::time::Instant;
@@ -419,18 +421,17 @@ pub async fn drain_outbox(pool: &SqlitePool, master_key: &SecretKey, now: i64) -
     Ok(sent)
 }
 
-/// Checks SMTP connectivity + auth, records in `smtp_health_log`, and sends Telegram alert on failure.
-pub async fn check_smtp_health(
+/// Checks SMTP connectivity + auth using an explicit config (supports pre-save tests even when disabled),
+/// records the result in `smtp_health_log`, and optionally sends Telegram + multi-channel alerts on failure.
+pub async fn check_smtp_health_with_config(
     pool: &SqlitePool,
     master_key: &SecretKey,
+    cfg: &SmtpCredentials,
     now: i64,
+    notify_on_failure: bool,
 ) -> Result<(bool, Option<i64>, Option<String>)> {
-    let cfg = load_smtp_config(pool, master_key).await?;
-    if !cfg.enabled {
-        return Ok((false, None, Some("SMTP disabled".to_string())));
-    }
     let started = Instant::now();
-    let res = match build_mailer(&cfg) {
+    let res = match build_mailer(cfg) {
         Ok(mailer) => mailer.test_connection().await.map_err(anyhow::Error::new),
         Err(e) => Err(e),
     };
@@ -455,18 +456,88 @@ pub async fn check_smtp_health(
     .execute(pool)
     .await?;
 
-    if !ok {
+    if !ok && notify_on_failure {
         if let Some(ref msg) = err_opt {
+            let owner_locale: String =
+                sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
+                    .fetch_optional(pool)
+                    .await?
+                    .unwrap_or_else(|| "it".to_string());
+            let (title, body) = templates::smtp_unhealthy_alert(&owner_locale, msg);
             let _ = send_telegram_message(
                 pool,
                 master_key,
-                &format!("⚠️ Lascito — SMTP health check failed:\n{}", msg),
+                &format!("⚠️ {title}\n{body}"),
                 false,
+                None,
+            )
+            .await;
+            let _ = channels::dispatch_channels(
+                pool,
+                master_key,
+                &channels::NotificationPayload {
+                    event: channels::NotifyEventKind::SmtpUnhealthy,
+                    severity: "failure",
+                    title,
+                    message: body,
+                    checkin_url: None,
+                    checkin_label: None,
+                    timestamp: now,
+                },
             )
             .await;
         }
     }
     Ok((ok, Some(latency_ms), err_opt))
+}
+
+/// Periodic SMTP health check (respects `cfg.enabled`).
+pub async fn check_smtp_health(
+    pool: &SqlitePool,
+    master_key: &SecretKey,
+    now: i64,
+) -> Result<(bool, Option<i64>, Option<String>)> {
+    let cfg = load_smtp_config(pool, master_key).await?;
+    if !cfg.enabled {
+        return Ok((false, None, Some("SMTP disabled".to_string())));
+    }
+    check_smtp_health_with_config(pool, master_key, &cfg, now, true).await
+}
+
+/// Sends a Telegram message directly using explicit credentials (ignores `enabled`,
+/// used for pre-save/manual tests as well as the gated scheduler helpers).
+pub async fn send_telegram_direct(
+    bot_token: &str,
+    chat_id: &str,
+    text: &str,
+    checkin_btn_label: Option<&str>,
+) -> Result<bool> {
+    let token = bot_token.trim();
+    let target_chat = chat_id.trim();
+    if token.is_empty() || target_chat.is_empty() {
+        bail!("Telegram bot token and chat ID are required");
+    }
+
+    let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+    let mut payload = serde_json::json!({
+        "chat_id": target_chat,
+        "text": text,
+    });
+    if let Some(label) = checkin_btn_label {
+        payload["reply_markup"] = serde_json::json!({
+            "inline_keyboard": [[{ "text": format!("✅ {label}"), "callback_data": "lascito:checkin" }]]
+        });
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let resp = client.post(url).json(&payload).send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        bail!("Telegram API returned HTTP {status}");
+    }
+    Ok(true)
 }
 
 pub async fn send_telegram_to_chat(
@@ -475,6 +546,7 @@ pub async fn send_telegram_to_chat(
     chat_id: &str,
     text: &str,
     with_checkin_button: bool,
+    checkin_btn_label: Option<&str>,
 ) -> Result<bool> {
     let tg = load_telegram_config(pool, master_key).await?;
     if !tg.enabled {
@@ -487,23 +559,12 @@ pub async fn send_telegram_to_chat(
     if target_chat.is_empty() {
         return Ok(false);
     }
-
-    let url = format!("https://api.telegram.org/bot{}/sendMessage", token);
-    let mut payload = serde_json::json!({
-        "chat_id": target_chat,
-        "text": text,
-    });
-    if with_checkin_button {
-        payload["reply_markup"] = serde_json::json!({
-            "inline_keyboard": [[{ "text": "✅ Check-in (I am ok)", "callback_data": "lascito:checkin" }]]
-        });
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
-    let resp = client.post(url).json(&payload).send().await?;
-    Ok(resp.status().is_success())
+    let label = if with_checkin_button {
+        Some(checkin_btn_label.unwrap_or("Check in (I am ok)"))
+    } else {
+        None
+    };
+    send_telegram_direct(&token, target_chat, text, label).await
 }
 
 pub async fn send_telegram_message(
@@ -511,6 +572,7 @@ pub async fn send_telegram_message(
     master_key: &SecretKey,
     text: &str,
     with_checkin_button: bool,
+    checkin_btn_label: Option<&str>,
 ) -> Result<bool> {
     let tg = load_telegram_config(pool, master_key).await?;
     send_telegram_to_chat(
@@ -519,6 +581,7 @@ pub async fn send_telegram_message(
         &tg.owner_chat_id,
         text,
         with_checkin_button,
+        checkin_btn_label,
     )
     .await
 }
@@ -586,9 +649,14 @@ pub async fn poll_telegram_checkins(
                 crate::state_machine::record_active_checkin(pool, now, "telegram").await?;
             info!(?outcome, "processed Telegram 1-tap owner check-in");
             checkins += 1;
-            let _ =
-                send_telegram_message(pool, master_key, "✅ Lascito: check-in recorded.", false)
-                    .await;
+            let owner_locale: String =
+                sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
+                    .fetch_optional(pool)
+                    .await?
+                    .unwrap_or_else(|| "it".to_string());
+            let confirm = templates::telegram_checkin_confirmed(&owner_locale);
+            let _ = send_telegram_message(pool, master_key, &format!("✅ {confirm}"), false, None)
+                .await;
         }
     }
 

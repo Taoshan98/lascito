@@ -33,9 +33,11 @@
     type E2eePassphraseEnvelope,
   } from '../lib/crypto';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { t, type Locale } from '../lib/i18n';
+  import { SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
   import { formatItemType, formatRecipientStatus, formatTier, initials } from '../lib/labels';
   import { renderSafeMarkdown } from '../lib/sanitize';
+  import { getSessionDek, setSessionDek } from '../lib/sessionKeys';
+  import { combineShares, parseShare, SHAMIR_KEY_CHECK_VALUE, type ShamirThresholdEnvelope } from '../lib/shamir';
 
   let {
     locale,
@@ -84,6 +86,7 @@
   let splitPartB = $state('');
   let tier2Unlocked = $state(false);
   let inviteUrl = $state('');
+  let shamirInputs = $state<string[]>(['', '']);
 
   // Dialog refs
   let letterDialog: HTMLDialogElement | undefined = $state();
@@ -118,7 +121,12 @@
   let removePinFlag = $state(false);
 
   let isE2eePass = $derived(Boolean(rec && rec.security_tier === 'e2ee_passphrase'));
+  let isShamir = $derived(Boolean(rec && rec.security_tier === 'shamir_threshold'));
+  let isDekE2ee = $derived(isE2eePass || isShamir);
   let isXWing = $derived(Boolean(rec && rec.security_tier === 'e2ee_invite_xwing'));
+  let shamirEnv = $derived(
+    isShamir && rec ? (rec.key_envelope as unknown as ShamirThresholdEnvelope) : null,
+  );
   let xwingPubkey = $derived(
     rec && typeof rec.key_envelope?.public_key === 'string' && rec.key_envelope.public_key.length > 0
       ? rec.key_envelope.public_key
@@ -128,7 +136,7 @@
     if (!rec) return false;
     if (rec.security_tier === 'silent_link') return true;
     if (rec.security_tier === 'split_channel') return tier2Unlocked;
-    if (isE2eePass) return Boolean(unlockedDek);
+    if (isDekE2ee) return Boolean(unlockedDek);
     if (isXWing) return Boolean(xwingPubkey);
     return false;
   });
@@ -151,6 +159,15 @@
       rec = res.recipient;
       items = res.items;
       tier2Unlocked = Boolean(res.recipient.tier2_unlocked);
+      if (res.recipient.security_tier === 'shamir_threshold') {
+        const cached = getSessionDek(res.recipient.id);
+        if (cached && !unlockedDek) unlockedDek = cached;
+        const env = res.recipient.key_envelope as unknown as ShamirThresholdEnvelope;
+        const k = Math.max(2, Number(env?.threshold) || 2);
+        if (shamirInputs.length < k) {
+          shamirInputs = Array.from({ length: k }, (_, i) => shamirInputs[i] ?? '');
+        }
+      }
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
@@ -183,6 +200,65 @@
     }
   }
 
+  function unlockShamirForEditing(e: SubmitEvent) {
+    e.preventDefault();
+    if (!rec || !shamirEnv) return;
+    error = '';
+    feedback = '';
+    try {
+      const dek = combineShares(shamirInputs);
+      if (shamirEnv.key_check) {
+        const check = decryptItemField(dek, rec.id, 'shamir:verify', shamirEnv.key_check);
+        if (check !== SHAMIR_KEY_CHECK_VALUE) {
+          throw new Error('key_check mismatch');
+        }
+      }
+      unlockedDek = dek;
+      setSessionDek(rec.id, dek);
+      feedback = t(locale, 'envelopeUnlocked');
+    } catch (err) {
+      error = err instanceof Error ? err.message : t(locale, 'wrongKeyOrPhrase');
+    }
+  }
+
+  function shareStatus(raw: string, idx: number): { ok: boolean; label: string } | null {
+    const trimmed = raw.trim();
+    if (!trimmed || !shamirEnv) return null;
+    try {
+      const parsed = parseShare(trimmed);
+      if (parsed.threshold !== shamirEnv.threshold) {
+        return { ok: false, label: tf(locale, 'shamirNeedKBadge', { k: shamirEnv.threshold }) };
+      }
+      const dup = shamirInputs.some((other, j) => {
+        if (j === idx || !other.trim()) return false;
+        try {
+          return parseShare(other).index === parsed.index;
+        } catch {
+          return false;
+        }
+      });
+      if (dup) return { ok: false, label: t(locale, 'shamirDuplicateBadge') };
+      return { ok: true, label: tf(locale, 'shamirValidBadge', { idx: parsed.index }) };
+    } catch {
+      return { ok: false, label: t(locale, 'shamirInvalidBadge') };
+    }
+  }
+
+  let validShamirCount = $derived.by(() => {
+    if (!shamirEnv) return 0;
+    const seen = new Set<number>();
+    for (const raw of shamirInputs) {
+      if (!raw.trim()) continue;
+      try {
+        const p = parseShare(raw);
+        if (p.threshold === shamirEnv.threshold) seen.add(p.index);
+      } catch {
+        // ignore invalid share
+      }
+    }
+    return seen.size;
+  });
+
   async function createInviteLink() {
     if (!rec) return;
     error = '';
@@ -203,7 +279,7 @@
         payload: typeof item.payload === 'object' && item.payload !== null ? item.payload : {},
       };
     }
-    if (!isE2eePass || !unlockedDek || typeof item.title !== 'string' || typeof item.payload !== 'string') return null;
+    if (!isDekE2ee || !unlockedDek || typeof item.title !== 'string' || typeof item.payload !== 'string') return null;
     try {
       const title = decryptItemField(unlockedDek, rec.id, `${item.id}:title`, item.title);
       const payload = JSON.parse(decryptItemField(unlockedDek, rec.id, item.id, item.payload)) as Record<string, unknown>;
@@ -217,7 +293,7 @@
     if (!rec || item.item_type === 'managed_media') return false;
     if (rec.security_tier === 'silent_link') return true;
     if (rec.security_tier === 'split_channel') return tier2Unlocked;
-    return isE2eePass && Boolean(unlockedDek);
+    return isDekE2ee && Boolean(unlockedDek);
   }
 
   function openNewLetter() {
@@ -273,7 +349,7 @@
     removePinFlag = false;
     if (rec.security_tier === 'silent_link' || (rec.security_tier === 'split_channel' && tier2Unlocked)) {
       editIntro = rec.intro_message ?? '';
-    } else if (isE2eePass && unlockedDek && rec.intro_message) {
+    } else if (isDekE2ee && unlockedDek && rec.intro_message) {
       try {
         editIntro = decryptItemField(unlockedDek, rec.id, 'intro', rec.intro_message);
       } catch {
@@ -316,7 +392,7 @@
         } else if (rec.security_tier === 'split_channel') {
           body.intro_message = trimmed;
           body.split_part_b = splitPartB;
-        } else if (isE2eePass && unlockedDek) {
+        } else if (isDekE2ee && unlockedDek) {
           body.intro_message = encryptItemField(unlockedDek, rec.id, 'intro', trimmed);
         } else if (isXWing && xwingPubkey) {
           const introDek = randomBytes(32);
@@ -383,7 +459,7 @@
       let title: string = letterTitle;
       let payload: unknown = payloadObj;
 
-      if (isE2eePass || isXWing) {
+      if (isDekE2ee || isXWing) {
         const enc = encryptClientItemPayload(itemId, letterTitle, payloadObj);
         title = enc.title;
         payload = enc.payload;
@@ -435,7 +511,7 @@
       let title: string = refTitle;
       let payload: unknown = payloadObj;
 
-      if (isE2eePass || isXWing) {
+      if (isDekE2ee || isXWing) {
         const enc = encryptClientItemPayload(itemId, refTitle, payloadObj);
         title = enc.title;
         payload = enc.payload;
@@ -505,7 +581,7 @@
         fd.append('title', encryptItemField(itemDek, rec.id, `${itemId}:title`, file.name));
         fd.append('payload', JSON.stringify({ v: 1, xwing_key }));
         fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), file.name);
-      } else if (isE2eePass) {
+      } else if (isDekE2ee) {
         if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
         const pt = new Uint8Array(await file.arrayBuffer());
         const encrypted = encryptLsct(unlockedDek, rec.id, itemId, pt);
@@ -586,7 +662,7 @@
       }
       return String(item.title);
     }
-    if (isE2eePass && unlockedDek && rec && typeof item.title === 'string') {
+    if (isDekE2ee && unlockedDek && rec && typeof item.title === 'string') {
       try {
         return decryptItemField(unlockedDek, rec.id, `${item.id}:title`, item.title);
       } catch {
@@ -710,6 +786,53 @@
       </form>
     {/if}
 
+    {#if isShamir && shamirEnv && !unlockedDek}
+      <form class="card space-y-4" style="background-color: var(--surface-elevated)" onsubmit={unlockShamirForEditing}>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-sm font-semibold">
+            <Lock size={15} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+            <span>{tf(locale, 'shamirUnlockPrompt', { k: shamirEnv.threshold, n: shamirEnv.total_shares })}</span>
+          </div>
+          <span class="pill pill-neutral tabular-nums">
+            {tf(locale, 'shamirProgress', { valid: validShamirCount, k: shamirEnv.threshold })}
+          </span>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          {#each shamirInputs as _, i}
+            {const st = $derived(shareStatus(shamirInputs[i], i))}
+            <div class="card-muted space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <label for="ed-sh-{i}" class="field-label mb-0 text-xs">
+                  {tf(locale, 'shamirShareCardTitle', { i: i + 1, n: shamirEnv.total_shares })}
+                  {#if shamirEnv.share_hints?.[i]}
+                    — {shamirEnv.share_hints[i]}
+                  {/if}
+                </label>
+                {#if st}
+                  <span class="pill {st.ok ? 'pill-safe' : 'pill-danger'} py-0 px-2 text-[0.7rem]">{st.label}</span>
+                {/if}
+              </div>
+              <textarea
+                id="ed-sh-{i}"
+                rows="2"
+                class="font-mono text-xs"
+                placeholder="LSCT-S1-{shamirEnv.threshold}-…"
+                bind:value={shamirInputs[i]}
+              ></textarea>
+            </div>
+          {/each}
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="submit" class="btn btn-primary">{t(locale, 'shamirReconstructBtn')}</button>
+          {#if shamirInputs.length < shamirEnv.total_shares}
+            <button type="button" class="btn btn-secondary btn-sm" onclick={() => (shamirInputs = [...shamirInputs, ''])}>
+              {t(locale, 'shamirAddShareBtn')}
+            </button>
+          {/if}
+        </div>
+      </form>
+    {/if}
+
     {#if isXWing}
       {#if !xwingPubkey}
         <div class="card space-y-3" style="background-color: var(--surface-elevated)">
@@ -778,7 +901,7 @@
       {:else}
         {#each items as item, idx}
           {const preview = $derived(itemPreviewLine(item))}
-          {const lockedDisplay = $derived(item.is_client_encrypted ? !(isE2eePass && unlockedDek) : rec.security_tier === 'split_channel' && !tier2Unlocked)}
+          {const lockedDisplay = $derived(item.is_client_encrypted ? !(isDekE2ee && unlockedDek) : rec.security_tier === 'split_channel' && !tier2Unlocked)}
           <div class="card p-4 sm:p-5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
             <div class="flex items-start gap-3.5 min-w-0 flex-1">
               <span
@@ -1037,8 +1160,9 @@
             <div>
               <label for="er-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
               <select id="er-locale" bind:value={editLocale}>
-                <option value="it">Italiano</option>
-                <option value="en">English</option>
+                {#each SUPPORTED_LOCALES as item}
+                  <option value={item.code}>{item.nativeName}</option>
+                {/each}
               </select>
             </div>
             <div>

@@ -1,3 +1,5 @@
+import { LOCALE_BCP47, type Locale } from './i18n';
+
 let csrfToken: string | null = null;
 
 export function setCsrfToken(token: string | null): void {
@@ -57,9 +59,10 @@ export async function apiFetch<T = Record<string, unknown>>(
   return {} as T;
 }
 
-export function formatTimestamp(epochSecs: number | null | undefined, locale: 'it' | 'en'): string {
+export function formatTimestamp(epochSecs: number | null | undefined, locale: Locale): string {
   if (!epochSecs) return '—';
-  return new Date(epochSecs * 1000).toLocaleString(locale === 'it' ? 'it-IT' : 'en-US', {
+  const tag = LOCALE_BCP47[locale] ?? 'en-US';
+  return new Date(epochSecs * 1000).toLocaleString(tag, {
     dateStyle: 'medium',
     timeStyle: 'short',
   });

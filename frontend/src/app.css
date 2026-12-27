@@ -1283,3 +1283,45 @@ dialog::backdrop {
     background: transparent;
   }
 }
+
+/* Printable Shamir share cards */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .shamir-print-dialog,
+  .shamir-print-dialog * {
+    visibility: visible;
+  }
+
+  .shamir-print-dialog {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    box-shadow: none;
+    background: #ffffff;
+    color: #000000;
+  }
+
+  .shamir-print-dialog .no-print,
+  dialog::backdrop {
+    display: none !important;
+  }
+
+  .shamir-print-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .shamir-share-card {
+    break-inside: avoid;
+    border: 1px dashed #333333 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

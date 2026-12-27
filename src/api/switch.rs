@@ -189,9 +189,14 @@ pub async fn inspect_checkin_token(
     let revoked: Option<i64> = row.get("revoked_at");
     let valid = used.is_none() && revoked.is_none() && expires.map(|e| e > now).unwrap_or(true);
     let snap = load_state(&state.pool).await?;
+    let owner_locale: String = sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
+        .fetch_optional(&state.pool)
+        .await?
+        .unwrap_or_else(|| "en".to_string());
     Ok(Json(json!({
         "valid": valid,
         "switch_state": snap.state.as_str(),
+        "locale": owner_locale,
     })))
 }
 

@@ -1,3 +1,6 @@
+pub mod s3;
+
+use std::future::Future;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +29,60 @@ pub struct StoredBlob {
     pub sha256_cipher: String,
 }
 
-/// Abstract blob storage trait (local FS in v1.0; S3/R2/B2 in v1.1).
+/// Abstract async raw ciphertext object storage trait implemented by both
+/// `LocalEncryptedFsStore` (primary) and `S3BlobStore` (encrypted off-site mirror).
+pub trait BlobStore: Send + Sync {
+    fn put_raw_file(&self, key: &str, local_path: &Path)
+        -> impl Future<Output = Result<()>> + Send;
+    fn head_object(&self, key: &str) -> impl Future<Output = Result<bool>> + Send;
+    fn get_raw_bytes(&self, key: &str) -> impl Future<Output = Result<Vec<u8>>> + Send;
+    fn delete_object(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
+    fn list_keys(&self, prefix: &str) -> impl Future<Output = Result<Vec<String>>> + Send;
+}
+
+impl BlobStore for LocalEncryptedFsStore {
+    async fn put_raw_file(&self, key: &str, local_path: &Path) -> Result<()> {
+        let target = self.resolve_key(key)?;
+        let tmp = self.temp_path(key);
+        fs::copy(local_path, &tmp).await?;
+        let f = OpenOptions::new().read(true).open(&tmp).await?;
+        f.sync_all().await?;
+        drop(f);
+        fs::rename(&tmp, &target).await?;
+        Ok(())
+    }
+
+    async fn head_object(&self, key: &str) -> Result<bool> {
+        Ok(self.exists(key).await)
+    }
+
+    async fn get_raw_bytes(&self, key: &str) -> Result<Vec<u8>> {
+        let path = self.resolve_key(key)?;
+        Ok(fs::read(&path).await?)
+    }
+
+    async fn delete_object(&self, key: &str) -> Result<()> {
+        self.delete(key).await
+    }
+
+    async fn list_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut rd = fs::read_dir(&self.root).await?;
+        while let Some(entry) = rd.next_entry().await? {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(".tmp-") {
+                continue;
+            }
+            if prefix.is_empty() || name.starts_with(prefix) {
+                out.push(name);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+/// Primary local encrypted filesystem store (`LSCT` v1 chunked blobs).
 #[derive(Clone, Debug)]
 pub struct LocalEncryptedFsStore {
     root: PathBuf,
@@ -622,6 +678,10 @@ impl LocalEncryptedFsStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub fn blob_path(&self, storage_key: &str) -> Result<PathBuf> {
+        self.resolve_key(storage_key)
     }
 }
 

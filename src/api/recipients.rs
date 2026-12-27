@@ -17,6 +17,7 @@ use crate::crypto::{
     random_bytes, random_token_b64url, sha256_hex, SecretKey,
 };
 use crate::error::{AppError, AppResult};
+use crate::i18n::SupportedLocale;
 use crate::state_machine::append_audit;
 
 pub async fn list(State(state): State<AppState>, jar: CookieJar) -> AppResult<Json<Value>> {
@@ -94,11 +95,12 @@ pub async fn create(
     }
     let tier = SecurityTier::parse(&req.security_tier)
         .map_err(|e| AppError::bad_request(e.to_string()))?;
-    let locale = if req.locale.as_deref() == Some("en") {
-        "en"
-    } else {
-        "it"
-    };
+    let locale = req
+        .locale
+        .as_deref()
+        .and_then(SupportedLocale::parse)
+        .unwrap_or(SupportedLocale::It)
+        .as_str();
     let delivery_mode = match req.delivery_mode.as_deref() {
         Some("email_direct") if tier == SecurityTier::SilentLink => "email_direct",
         _ => "portal",
@@ -192,9 +194,45 @@ pub async fn create(
                 .map_err(|e| AppError::internal(anyhow::Error::new(e)))?
         }
         SecurityTier::ShamirThreshold => {
-            return Err(AppError::bad_request(
-                "shamir_threshold UI is planned for v1.1 (schema reserved)",
-            ));
+            let env_val = req.key_envelope.ok_or_else(|| {
+                AppError::bad_request("client-generated key_envelope required for shamir_threshold")
+            })?;
+            let parsed: KeyEnvelope = serde_json::from_value(env_val)
+                .map_err(|e| AppError::bad_request(format!("invalid key_envelope: {}", e)))?;
+            match &parsed {
+                KeyEnvelope::ShamirThreshold {
+                    v,
+                    threshold,
+                    total_shares,
+                    field,
+                    share_hints,
+                    ..
+                } => {
+                    if *v != 1 {
+                        return Err(AppError::bad_request("unsupported shamir envelope version"));
+                    }
+                    if field != "gf256" {
+                        return Err(AppError::bad_request("shamir field must be gf256"));
+                    }
+                    if *threshold < 2 || *threshold > *total_shares || *total_shares > 10 {
+                        return Err(AppError::bad_request(
+                            "shamir threshold must satisfy 2 <= K <= N <= 10",
+                        ));
+                    }
+                    if share_hints.len() > *total_shares as usize {
+                        return Err(AppError::bad_request(
+                            "share_hints length cannot exceed total_shares",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(AppError::bad_request("expected shamir_threshold envelope"));
+                }
+            }
+            if let Some(intro) = req.intro_message.as_deref().filter(|s| !s.is_empty()) {
+                intro_enc = Some(intro.to_string());
+            }
+            serde_json::to_string(&parsed).map_err(|e| AppError::internal(anyhow::Error::new(e)))?
         }
     };
 
@@ -438,6 +476,9 @@ pub async fn update(
     let name = req.name.unwrap_or_else(|| row.get("name"));
     let email = req.email.unwrap_or_else(|| row.get("email"));
     let locale = req.locale.unwrap_or_else(|| row.get("locale"));
+    let validated_locale = SupportedLocale::parse(&locale)
+        .ok_or_else(|| AppError::bad_request(format!("unsupported locale: {}", locale)))?
+        .as_str();
     let tier_s: String = row.get("security_tier");
     let tier = SecurityTier::parse(&tier_s)?;
     let delivery_mode = match req.delivery_mode.as_deref() {
@@ -551,7 +592,7 @@ pub async fn update(
     )
     .bind(name.trim())
     .bind(email.trim())
-    .bind(if locale == "en" { "en" } else { "it" })
+    .bind(validated_locale)
     .bind(delivery_mode)
     .bind(delay)
     .bind(status)
@@ -593,6 +634,11 @@ pub async fn remove(
 
     for (bid, sk) in blob_keys {
         let _ = state.store.delete(&sk).await;
+        crate::storage::s3::spawn_delete_mirrored_blob(
+            state.pool.clone(),
+            state.master_key.clone(),
+            sk,
+        );
         let _ = sqlx::query("DELETE FROM blobs WHERE id = ?")
             .bind(bid)
             .execute(&state.pool)
@@ -902,6 +948,11 @@ pub async fn delete_item(
         let bid: String = br.get("id");
         let sk: String = br.get("storage_key");
         let _ = state.store.delete(&sk).await;
+        crate::storage::s3::spawn_delete_mirrored_blob(
+            state.pool.clone(),
+            state.master_key.clone(),
+            sk,
+        );
         let _ = sqlx::query("DELETE FROM blobs WHERE id = ?")
             .bind(bid)
             .execute(&state.pool)
@@ -1188,6 +1239,14 @@ pub async fn upload_media(
         let _ = state.store.delete(&stored.storage_key).await;
         return Err(AppError::from(e));
     }
+
+    crate::storage::s3::spawn_mirror_blob(
+        state.pool.clone(),
+        state.master_key.clone(),
+        state.store.clone(),
+        stored.storage_key.clone(),
+        now,
+    );
 
     Ok(Json(json!({
         "ok": true,

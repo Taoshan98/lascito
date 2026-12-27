@@ -4,6 +4,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod i18n;
 pub mod notify;
 pub mod scheduler;
 pub mod state_machine;

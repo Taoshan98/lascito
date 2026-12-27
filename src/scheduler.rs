@@ -9,9 +9,11 @@ use tracing::{error, info};
 
 use crate::config::Config;
 use crate::crypto::SecretKey;
+use crate::notify::channels::{dispatch_channels, NotificationPayload, NotifyEventKind};
 use crate::notify::templates::{
-    load_tier1_direct_email_content, render_grace_email, render_guardian_email,
-    render_recipient_email, render_reminder_email,
+    checkin_button_label, guardian_owner_alert, guardian_telegram_message,
+    load_tier1_direct_email_content, locked_complete_message, render_grace_email,
+    render_guardian_email, render_recipient_email, render_reminder_email,
 };
 use crate::notify::{
     check_smtp_health, drain_outbox, enqueue_email, poll_telegram_checkins, send_telegram_message,
@@ -27,6 +29,7 @@ pub fn spawn_scheduler(
     tokio::spawn(async move {
         let clock = SystemClock;
         let mut last_smtp_health: i64 = 0;
+        let mut last_s3_snapshot: i64 = 0;
         let mut interval = tokio::time::interval(Duration::from_secs(config.scheduler_secs));
         info!(interval_secs = config.scheduler_secs, "scheduler started");
 
@@ -58,6 +61,17 @@ pub fn spawn_scheduler(
             if now - last_smtp_health >= config.smtp_health_secs as i64 {
                 last_smtp_health = now;
                 let _ = check_smtp_health(&pool, &master_key, now).await;
+            }
+
+            if now - last_s3_snapshot >= 86_400 {
+                last_s3_snapshot = now;
+                let _ = crate::storage::s3::run_scheduled_db_snapshot_if_enabled(
+                    &pool,
+                    &master_key,
+                    &config.data_dir,
+                    now,
+                )
+                .await;
             }
         }
     })
@@ -108,7 +122,22 @@ pub async fn handle_side_effect(
                 )
                 .await?;
             }
-            let _ = send_telegram_message(pool, master_key, &email_tpl.text, true).await;
+            let btn = checkin_button_label(&owner_locale);
+            let _ = send_telegram_message(pool, master_key, &email_tpl.text, true, Some(btn)).await;
+            let _ = dispatch_channels(
+                pool,
+                master_key,
+                &NotificationPayload {
+                    event: NotifyEventKind::CheckinReminder,
+                    severity: "warning",
+                    title: email_tpl.subject,
+                    message: email_tpl.text,
+                    checkin_url: Some(link),
+                    checkin_label: Some(btn.to_string()),
+                    timestamp: now,
+                },
+            )
+            .await;
         }
         SideEffect::EnterGrace {
             quick_checkin_token,
@@ -127,7 +156,22 @@ pub async fn handle_side_effect(
                 )
                 .await?;
             }
-            let _ = send_telegram_message(pool, master_key, &email_tpl.text, true).await;
+            let btn = checkin_button_label(&owner_locale);
+            let _ = send_telegram_message(pool, master_key, &email_tpl.text, true, Some(btn)).await;
+            let _ = dispatch_channels(
+                pool,
+                master_key,
+                &NotificationPayload {
+                    event: NotifyEventKind::GraceUrgent,
+                    severity: "failure",
+                    title: email_tpl.subject,
+                    message: email_tpl.text,
+                    checkin_url: Some(link),
+                    checkin_label: Some(btn.to_string()),
+                    timestamp: now,
+                },
+            )
+            .await;
         }
         SideEffect::PingGuardian {
             guardian_id,
@@ -156,19 +200,27 @@ pub async fn handle_side_effect(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let tg_msg = if guardian_locale == "en" {
-                    format!(
-                        "Lascito — Hello {}, {} has not checked in recently. If they are safe, you can pause delivery here:\n{}",
-                        guardian_name, owner_name, link
-                    )
-                } else {
-                    format!(
-                        "Lascito — Ciao {}, {} non ha confermato di recente. Se sta bene, puoi mettere in pausa la consegna qui:\n{}",
-                        guardian_name, owner_name, link
-                    )
-                };
-                let _ = send_telegram_to_chat(pool, master_key, chat_id, &tg_msg, false).await;
+                let tg_msg =
+                    guardian_telegram_message(&guardian_locale, &guardian_name, &owner_name, &link);
+                let _ =
+                    send_telegram_to_chat(pool, master_key, chat_id, &tg_msg, false, None).await;
             }
+
+            let (title, message) = guardian_owner_alert(&owner_locale, &guardian_name);
+            let _ = dispatch_channels(
+                pool,
+                master_key,
+                &NotificationPayload {
+                    event: NotifyEventKind::GuardianAlert,
+                    severity: "warning",
+                    title,
+                    message,
+                    checkin_url: None,
+                    checkin_label: None,
+                    timestamp: now,
+                },
+            )
+            .await;
         }
         SideEffect::DeliverRecipient {
             recipient_id,
@@ -223,12 +275,22 @@ pub async fn handle_side_effect(
             .await?;
         }
         SideEffect::LockedComplete => {
-            let text = if owner_locale == "en" {
-                "Lascito: all active envelopes have been queued for delivery. The vault is now read-only."
-            } else {
-                "Lascito: tutte le buste attive sono state accodate per la consegna. L’archivio è ora in sola lettura."
-            };
-            let _ = send_telegram_message(pool, master_key, text, false).await;
+            let (title, message) = locked_complete_message(&owner_locale);
+            let _ = send_telegram_message(pool, master_key, &message, false, None).await;
+            let _ = dispatch_channels(
+                pool,
+                master_key,
+                &NotificationPayload {
+                    event: NotifyEventKind::DeliveryStarted,
+                    severity: "failure",
+                    title,
+                    message,
+                    checkin_url: None,
+                    checkin_label: None,
+                    timestamp: now,
+                },
+            )
+            .await;
         }
     }
     Ok(())

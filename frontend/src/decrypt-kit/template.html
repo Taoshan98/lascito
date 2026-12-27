@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Lascito — Offline Emergency Decryptor</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#f7f5f0, #0f1217);
+        --card: light-dark(#ffffff, #171b23);
+        --muted-bg: light-dark(#efebe3, #202530);
+        --ink: light-dark(#1b222c, #edf0f5);
+        --muted: light-dark(#525d6c, #9aa5b5);
+        --border: light-dark(#ded8cd, #2a3140);
+        --accent: light-dark(#265367, #7ec0dd);
+        --accent-ink: light-dark(#ffffff, #0c1820);
+        --safe: light-dark(#1b6546, #6fd3a0);
+        --danger: light-dark(#9c2b2c, #f59391);
+        --danger-bg: light-dark(#fceaea, #301a1b);
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 24px 16px 48px;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        line-height: 1.55;
+      }
+      main { max-width: 860px; margin: 0 auto; display: grid; gap: 20px; }
+      header h1 { margin: 0 0 4px; font-size: 1.7rem; letter-spacing: -0.02em; }
+      header p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 20px;
+        display: grid;
+        gap: 14px;
+      }
+      .row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+      label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; }
+      input[type="text"], input[type="password"], textarea, select {
+        width: 100%;
+        min-height: 44px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1.5px solid var(--border);
+        background: var(--card);
+        color: var(--ink);
+        font: inherit;
+      }
+      textarea { min-height: 76px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; }
+      button, .btn {
+        min-height: 44px;
+        padding: 0 18px;
+        border-radius: 10px;
+        border: 1px solid transparent;
+        background: var(--accent);
+        color: var(--accent-ink);
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        text-decoration: none;
+      }
+      button.secondary {
+        background: var(--muted-bg);
+        color: var(--ink);
+        border-color: var(--border);
+      }
+      button:disabled { opacity: 0.55; cursor: not-allowed; }
+      .hint { font-size: 0.8rem; color: var(--muted); margin: 4px 0 0; }
+      .badge {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        background: var(--muted-bg);
+        color: var(--muted);
+      }
+      .badge.ok { color: var(--safe); }
+      .badge.err { color: var(--danger); }
+      .error {
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--danger-bg);
+        color: var(--danger);
+        font-size: 0.9rem;
+        font-weight: 500;
+      }
+      .item {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 20px;
+        display: grid;
+        gap: 10px;
+      }
+      .item h2 { margin: 0; font-size: 1.25rem; }
+      .prose { font-family: Georgia, Cambria, serif; line-height: 1.75; }
+      .prose pre, .mono {
+        background: var(--muted-bg);
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.85rem;
+        overflow-x: auto;
+        word-break: break-all;
+      }
+      .hidden { display: none !important; }
+      .media-preview { max-width: 100%; max-height: 440px; border-radius: 12px; }
+      .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+      .share-box { display: grid; gap: 6px; padding: 10px; border-radius: 12px; background: var(--muted-bg); }
+      .share-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Lascito — Offline Emergency Decryptor</h1>
+        <p>100% local decryption in your browser. Zero network requests, zero server required.</p>
+      </header>
+
+      <section class="card" id="load-section">
+        <div class="row">
+          <div>
+            <label for="folder-input">Option A — Select extracted Emergency Kit folder</label>
+            <input id="folder-input" type="file" webkitdirectory directory multiple />
+            <p class="hint">Select the unzipped folder containing <code>manifest.json</code> and <code>blobs/</code>.</p>
+          </div>
+          <div>
+            <label for="manifest-input">Option B — Select <code>manifest.json</code> manually</label>
+            <input id="manifest-input" type="file" accept=".json,application/json" />
+            <label for="blobs-input" style="margin-top: 10px;">And optionally select <code>.lsct</code> blob files</label>
+            <input id="blobs-input" type="file" accept=".lsct" multiple />
+          </div>
+        </div>
+        <div id="load-status" class="hint"></div>
+      </section>
+
+      <div id="error-box" class="error hidden" role="alert"></div>
+
+      <section class="card hidden" id="recipient-section">
+        <div>
+          <label for="recipient-select">Choose recipient envelope</label>
+          <select id="recipient-select"></select>
+        </div>
+        <div id="unlock-area" style="display: grid; gap: 12px;"></div>
+      </section>
+
+      <section class="hidden" id="results-section" style="display: grid; gap: 16px;">
+        <div class="card">
+          <div class="actions" style="justify-content: space-between;">
+            <div>
+              <strong id="results-title"></strong>
+              <p class="hint" id="results-subtitle"></p>
+            </div>
+            <div class="actions">
+              <button type="button" id="download-zip-btn">Download all (.zip)</button>
+              <button type="button" class="secondary" id="lock-btn">Lock</button>
+            </div>
+          </div>
+          <div id="intro-box" class="prose hidden" style="border-left: 3px solid var(--accent); padding-left: 14px; white-space: pre-line;"></div>
+        </div>
+        <div id="items-list" style="display: grid; gap: 14px;"></div>
+      </section>
+    </main>
+    <script>/*__LASCITO_DECRYPT_BUNDLE__*/</script>
+  </body>
+</html>
