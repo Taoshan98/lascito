@@ -4128,3 +4128,136 @@ async fn prometheus_metrics_auth_and_gauges() {
         );
     }
 }
+
+#[tokio::test]
+async fn login_accepts_username_or_case_insensitive_email_with_2step_otp() {
+    let (_dir, app, _state) = build_test_app().await;
+
+    // 1. Setup owner account
+    let (st, headers, setup_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        None,
+        Some(json!({
+            "username": "alice",
+            "password": "CorrectHorseBatteryStaple1!",
+            "email": "Alice.Vault@Example.com",
+            "simulation_email": "sim@example.com",
+            "locale": "en"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "setup failed: {setup_body}");
+    let cookie = extract_cookie(&headers);
+    let csrf = setup_body["csrf_token"].as_str().unwrap().to_string();
+
+    // 2. Login with canonical username succeeds
+    let (st_u, _, body_u) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "username": "alice",
+            "password": "CorrectHorseBatteryStaple1!"
+        })),
+    )
+    .await;
+    assert_eq!(st_u, StatusCode::OK, "username login failed: {body_u}");
+    assert_eq!(body_u["ok"], true);
+
+    // 3. Login with mixed-case email (with surrounding whitespace) succeeds
+    let (st_e, _, body_e) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "username": "  ALICE.VAULT@example.COM  ",
+            "password": "CorrectHorseBatteryStaple1!"
+        })),
+    )
+    .await;
+    assert_eq!(st_e, StatusCode::OK, "email login failed: {body_e}");
+    assert_eq!(body_e["ok"], true);
+
+    // 4. Invalid identifier returns 401
+    let (st_bad, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "username": "wrong@example.com",
+            "password": "CorrectHorseBatteryStaple1!"
+        })),
+    )
+    .await;
+    assert_eq!(st_bad, StatusCode::UNAUTHORIZED);
+
+    // 5. Enable TOTP and verify 2-step login via mixed-case email
+    let (st_tb, _, tb) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/totp/begin",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_tb, StatusCode::OK, "totp begin failed: {tb}");
+    let secret = tb["secret_base32"].as_str().unwrap();
+    let totp = build_totp(secret, "alice").unwrap();
+    let code = totp.generate_current().to_string();
+
+    let (st_tc, _, tc) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/totp/confirm",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "code": code })),
+    )
+    .await;
+    assert_eq!(st_tc, StatusCode::OK, "totp confirm failed: {tc}");
+
+    // Step 1 with email -> totp_required + challenge token
+    let (st_s1, _, s1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "username": "alice.vault@EXAMPLE.com",
+            "password": "CorrectHorseBatteryStaple1!"
+        })),
+    )
+    .await;
+    assert_eq!(st_s1, StatusCode::OK, "step 1 email login failed: {s1}");
+    assert_eq!(s1["totp_required"], true);
+    let chal = s1["login_challenge_token"].as_str().unwrap();
+
+    // Step 2 with challenge token + valid TOTP code -> authenticated
+    let code2 = totp.generate_current().to_string();
+    let (st_s2, _, s2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "login_challenge_token": chal,
+            "totp_code": code2
+        })),
+    )
+    .await;
+    assert_eq!(st_s2, StatusCode::OK, "step 2 otp login failed: {s2}");
+    assert_eq!(s2["ok"], true);
+    assert!(s2["csrf_token"].as_str().is_some());
+}

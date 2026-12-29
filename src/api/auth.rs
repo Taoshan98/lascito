@@ -317,19 +317,21 @@ pub async fn login(
     }
 
     let row = sqlx::query(
-        "SELECT username, password_hash, totp_enabled, totp_secret_enc, locale FROM owner_account WHERE id = 1",
+        "SELECT username, email, password_hash, totp_enabled, totp_secret_enc, locale FROM owner_account WHERE id = 1",
     )
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::bad_request("system not initialized"))?;
 
     let db_user: String = row.get("username");
+    let db_email: String = row.get("email");
     let pw_hash: String = row.get("password_hash");
     let totp_enabled: i64 = row.get("totp_enabled");
     let totp_secret_enc: Option<String> = row.get("totp_secret_enc");
     let locale: String = row.get("locale");
 
-    if username != db_user || !verify_password(password, &pw_hash) {
+    let identifier_matches = username == db_user || username.eq_ignore_ascii_case(db_email.trim());
+    if !identifier_matches || !verify_password(password, &pw_hash) {
         append_audit(&state.pool, "auth", "login_failed", &ip, None, now).await?;
         return Err(AppError::unauthorized("invalid credentials"));
     }
