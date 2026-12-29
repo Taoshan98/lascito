@@ -34,6 +34,49 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.first().map(String::as_str) == Some("dev-seed") {
+        #[cfg(debug_assertions)]
+        {
+            let do_reset = args.iter().any(|a| a == "--reset");
+            let config = Config::from_env()?;
+            if do_reset {
+                lascito::dev_seed::reset_data_dir(&config).await?;
+                info!(data_dir = ?config.data_dir, "reset local dev data directory");
+            }
+            config.ensure_dirs()?;
+            let master_key = load_or_create_master_key(&config.master_key_file)?;
+            let pool = open_and_migrate(&config.db_path).await?;
+            let store = lascito::storage::LocalEncryptedFsStore::new(config.blobs_dir.clone());
+            store.ensure_root()?;
+            let summary = lascito::dev_seed::seed_dev_vault(&pool, &store, &master_key).await?;
+            println!("Dev seed complete (debug build only):");
+            println!("  Username:           {}", summary.username);
+            println!("  Password:           {}", summary.password);
+            println!("  Owner Email:        {}", summary.email);
+            println!("  Simulation Email:   {}", summary.simulation_email);
+            println!(
+                "  Tier 1 PIN ({}): {}",
+                summary.tier1_recipient_name, summary.tier1_pin
+            );
+            println!(
+                "  Tier 2 Part B ({}): {}",
+                summary.tier2_recipient_name, summary.tier2_part_b
+            );
+            println!(
+                "  Seeded: {} recipients, {} guardians, {} heartbeats, {} channels",
+                summary.recipients_count,
+                summary.guardians_count,
+                summary.heartbeats_count,
+                summary.channels_count
+            );
+            return Ok(());
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            anyhow::bail!("dev-seed is only available in debug/dev builds");
+        }
+    }
+
     let config = Config::from_env()?;
     config.ensure_dirs()?;
 
