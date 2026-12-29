@@ -433,9 +433,9 @@ fn ntfy_priority(cfg: &ChannelSecretConfig, severity: &str) -> i32 {
 
 fn discord_color(severity: &str) -> u32 {
     match severity {
-        "failure" => 0xdc2626,
-        "warning" => 0xd97706,
-        _ => 0x265367,
+        "failure" => 0x9c3f35,
+        "warning" => 0x995820,
+        _ => 0x586534,
     }
 }
 

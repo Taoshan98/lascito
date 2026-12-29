@@ -20,6 +20,8 @@ pub enum AppError {
     TooManyRequests(String),
     #[error("{0}")]
     Locked(String),
+    #[error("{0}")]
+    BadGateway(String),
     #[error("internal server error")]
     Internal(#[source] anyhow::Error),
 }
@@ -45,6 +47,9 @@ impl AppError {
     }
     pub fn locked(msg: impl Into<String>) -> Self {
         Self::Locked(msg.into())
+    }
+    pub fn bad_gateway(msg: impl Into<String>) -> Self {
+        Self::BadGateway(msg.into())
     }
     pub fn internal(err: impl Into<anyhow::Error>) -> Self {
         Self::Internal(err.into())
@@ -73,6 +78,7 @@ impl IntoResponse for AppError {
             Self::Conflict(m) => (StatusCode::CONFLICT, "conflict", m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", m),
             Self::Locked(m) => (StatusCode::LOCKED, "delivered_locked", m),
+            Self::BadGateway(m) => (StatusCode::BAD_GATEWAY, "bad_gateway", m),
             Self::Internal(err) => {
                 error!(error = ?err, "internal error");
                 (

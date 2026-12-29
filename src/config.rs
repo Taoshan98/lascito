@@ -23,6 +23,7 @@ pub struct Config {
     pub webauthn_rp_id: String,
     pub webauthn_rp_origin: String,
     pub metrics_token: Option<String>,
+    pub github_releases_api_url: String,
 }
 
 impl Config {
@@ -72,6 +73,13 @@ impl Config {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let github_releases_api_url = env::var("LASCITO_GITHUB_RELEASES_API_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                "https://api.github.com/repos/Taoshan98/lascito/releases/latest".to_string()
+            });
 
         let blobs_dir = data_dir.join("blobs");
         let db_path = data_dir.join("vault.db");
@@ -90,6 +98,7 @@ impl Config {
             webauthn_rp_id,
             webauthn_rp_origin,
             metrics_token,
+            github_releases_api_url,
         })
     }
 
@@ -108,6 +117,8 @@ impl Config {
             webauthn_rp_id: "localhost".to_string(),
             webauthn_rp_origin: "http://localhost:8080".to_string(),
             metrics_token: None,
+            github_releases_api_url:
+                "https://api.github.com/repos/Taoshan98/lascito/releases/latest".to_string(),
         }
     }
 

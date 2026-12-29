@@ -10,6 +10,7 @@ pub mod recipients;
 pub mod simulation;
 pub mod storage;
 pub mod switch;
+pub mod system;
 pub mod vault;
 
 use std::collections::HashMap;
@@ -59,6 +60,8 @@ pub struct AppState {
     pub pending_passkey_reg: PendingPasskeyReg,
     /// Temporary WebAuthn authentication ceremony states (TTL 5m).
     pub pending_passkey_auth: PendingPasskeyAuth,
+    /// Last on-demand GitHub release check result (in-memory only).
+    pub cached_update: Arc<Mutex<Option<system::UpdateCheckResult>>>,
 }
 
 impl AppState {
@@ -74,6 +77,7 @@ impl AppState {
             pending_login_challenges: Arc::new(Mutex::new(HashMap::new())),
             pending_passkey_reg: Arc::new(Mutex::new(HashMap::new())),
             pending_passkey_auth: Arc::new(Mutex::new(HashMap::new())),
+            cached_update: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -294,7 +298,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/simulation", get(simulation::get_status))
         .route("/simulation/start", post(simulation::start))
         .route("/simulation/step", post(simulation::step))
-        .route("/simulation/reset", post(simulation::reset));
+        .route("/simulation/reset", post(simulation::reset))
+        // System version & on-demand update check
+        .route("/system/info", get(system::get_info))
+        .route("/system/check-update", post(system::check_update));
 
     Router::new()
         .route("/healthz", get(healthz))

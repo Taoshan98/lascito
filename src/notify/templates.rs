@@ -67,13 +67,13 @@ fn wrap_html_shell(lang: &str, heading: &str, body_html: &str, footer: &str) -> 
         r#"<!doctype html>
 <html lang="{lang}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:24px;background:#f7f5f0;color:#1b222c;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.6;">
-  <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e5dfd5;border-radius:18px;padding:28px 30px;">
-    <p style="margin:0 0 18px;font-size:13px;font-weight:700;letter-spacing:0.04em;color:#265367;text-transform:uppercase;">Lascito</p>
-    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#1b222c;">{heading}</h1>
+<body style="margin:0;padding:24px;background:#f6f3ea;color:#252b1f;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.6;">
+  <div style="max-width:600px;margin:0 auto;background:#fffefb;border:1px solid #e3dccb;border-radius:18px;padding:28px 30px;">
+    <p style="margin:0 0 18px;font-size:13px;font-weight:700;letter-spacing:0.04em;color:#586534;text-transform:uppercase;">Lascito</p>
+    <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#252b1f;">{heading}</h1>
     {body_html}
-    <hr style="border:0;border-top:1px solid #e5dfd5;margin:26px 0 14px;">
-    <p style="margin:0;font-size:12px;color:#525d6c;">{footer}</p>
+    <hr style="border:0;border-top:1px solid #e3dccb;margin:26px 0 14px;">
+    <p style="margin:0;font-size:12px;color:#5f6454;">{footer}</p>
   </div>
 </body>
 </html>"#,
@@ -86,7 +86,7 @@ fn wrap_html_shell(lang: &str, heading: &str, body_html: &str, footer: &str) -> 
 
 fn render_button(href: &str, label: &str, bg: &str) -> String {
     format!(
-        r#"<p style="margin:22px 0;"><a href="{href}" style="display:inline-block;padding:12px 22px;border-radius:12px;background:{bg};color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;">{label}</a></p>"#,
+        r#"<p style="margin:22px 0;"><a href="{href}" style="display:inline-block;padding:12px 22px;border-radius:12px;background:{bg};color:#fdfbf4;text-decoration:none;font-weight:600;font-size:15px;">{label}</a></p>"#,
         href = escape_html(href),
         label = escape_html(label),
         bg = bg,
@@ -310,9 +310,9 @@ pub fn render_reminder_email(
 
     let text = format!("{intro}\n\n{btn}:\n{checkin_link}\n");
     let body_html = format!(
-        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#525d6c;">{fallback}<br><a href="{url}" style="color:#265367;word-break:break-all;">{url}</a></p>"#,
+        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#5f6454;">{fallback}<br><a href="{url}" style="color:#586534;word-break:break-all;">{url}</a></p>"#,
         intro = escape_html(&intro),
-        btn_html = render_button(checkin_link, btn, "#1b6546"),
+        btn_html = render_button(checkin_link, btn, "#586534"),
         fallback = escape_html(fallback),
         url = escape_html(checkin_link),
     );
@@ -395,9 +395,9 @@ pub fn render_grace_email(locale: &str, owner_name: &str, checkin_link: &str) ->
 
     let text = format!("{intro}\n\n{btn}:\n{checkin_link}\n");
     let body_html = format!(
-        r#"<div style="margin:0 0 16px;padding:14px 16px;border-radius:12px;background:#fdf2e1;border:1px solid #f0d7a8;color:#8c520d;">{intro}</div>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#525d6c;">{fallback}<br><a href="{url}" style="color:#265367;word-break:break-all;">{url}</a></p>"#,
+        r#"<div style="margin:0 0 16px;padding:14px 16px;border-radius:12px;background:#f8ebda;border:1px solid #e3c9a4;color:#995820;">{intro}</div>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#5f6454;">{fallback}<br><a href="{url}" style="color:#586534;word-break:break-all;">{url}</a></p>"#,
         intro = escape_html(intro),
-        btn_html = render_button(checkin_link, btn, "#9c2b2c"),
+        btn_html = render_button(checkin_link, btn, "#9c3f35"),
         fallback = escape_html(fallback),
         url = escape_html(checkin_link),
     );
@@ -485,9 +485,9 @@ pub fn render_guardian_email(
 
     let text = format!("{heading},\n\n{intro}\n\n{btn}:\n{guardian_link}\n");
     let body_html = format!(
-        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#525d6c;">{fallback}<br><a href="{url}" style="color:#265367;word-break:break-all;">{url}</a></p>"#,
+        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#5f6454;">{fallback}<br><a href="{url}" style="color:#586534;word-break:break-all;">{url}</a></p>"#,
         intro = escape_html(&intro),
-        btn_html = render_button(guardian_link, btn, "#265367"),
+        btn_html = render_button(guardian_link, btn, "#586534"),
         fallback = escape_html(fallback),
         url = escape_html(guardian_link),
     );
@@ -606,7 +606,7 @@ pub fn render_recipient_email(
     if let Some(intro) = direct.intro_message.as_deref() {
         text.push_str(&format!("\n{intro}\n"));
         body_html.push_str(&format!(
-            r#"<blockquote style="margin:14px 0;padding:12px 16px;border-left:3px solid #265367;background:#f7f5f0;border-radius:0 10px 10px 0;white-space:pre-line;">{}</blockquote>"#,
+            r#"<blockquote style="margin:14px 0;padding:12px 16px;border-left:3px solid #586534;background:#f6f3ea;border-radius:0 10px 10px 0;white-space:pre-line;">{}</blockquote>"#,
             escape_html(intro)
         ));
     }
@@ -616,9 +616,9 @@ pub fn render_recipient_email(
             DirectEmailBlock::Letter { title, markdown } => {
                 text.push_str(&format!("\n---\n{title}\n\n{markdown}\n"));
                 body_html.push_str(&format!(
-                    r#"<div style="margin:18px 0;padding:16px 18px;border:1px solid #e5dfd5;border-radius:14px;background:#fcfbf8;">
-  <h2 style="margin:0 0 8px;font-size:17px;color:#1b222c;">{}</h2>
-  <div style="white-space:pre-line;font-family:Georgia,serif;font-size:15px;line-height:1.7;color:#1b222c;">{}</div>
+                    r#"<div style="margin:18px 0;padding:16px 18px;border:1px solid #e3dccb;border-radius:14px;background:#fbf9f2;">
+  <h2 style="margin:0 0 8px;font-size:17px;color:#252b1f;">{}</h2>
+  <div style="white-space:pre-line;font-family:Georgia,serif;font-size:15px;line-height:1.7;color:#252b1f;">{}</div>
 </div>"#,
                     escape_html(title),
                     escape_html(markdown),
@@ -632,7 +632,7 @@ pub fn render_recipient_email(
             } => {
                 text.push_str(&format!("\n---\n{title}\n"));
                 let mut inner = format!(
-                    r#"<h2 style="margin:0 0 8px;font-size:16px;color:#1b222c;">{}</h2>"#,
+                    r#"<h2 style="margin:0 0 8px;font-size:16px;color:#252b1f;">{}</h2>"#,
                     escape_html(title)
                 );
                 if !notes.is_empty() {
@@ -646,7 +646,7 @@ pub fn render_recipient_email(
                     text.push_str(&format!("Link: {url}\n"));
                     if let Some(safe) = safe_http_url(url) {
                         inner.push_str(&format!(
-                            r#"<p style="margin:0 0 8px;"><a href="{u}" style="color:#265367;word-break:break-all;">{u}</a></p>"#,
+                            r#"<p style="margin:0 0 8px;"><a href="{u}" style="color:#586534;word-break:break-all;">{u}</a></p>"#,
                             u = escape_html(safe)
                         ));
                     } else {
@@ -659,12 +659,12 @@ pub fn render_recipient_email(
                 if !secret.is_empty() {
                     text.push_str(&format!("{code_label}: {secret}\n"));
                     inner.push_str(&format!(
-                        r#"<p style="margin:6px 0 0;padding:8px 12px;border-radius:8px;background:#efebe3;font-family:ui-monospace,monospace;font-size:13px;word-break:break-all;">{}</p>"#,
+                        r#"<p style="margin:6px 0 0;padding:8px 12px;border-radius:8px;background:#efeadc;font-family:ui-monospace,monospace;font-size:13px;word-break:break-all;">{}</p>"#,
                         escape_html(secret)
                     ));
                 }
                 body_html.push_str(&format!(
-                    r#"<div style="margin:16px 0;padding:14px 18px;border:1px solid #e5dfd5;border-radius:14px;background:#fcfbf8;">{}</div>"#,
+                    r#"<div style="margin:16px 0;padding:14px 18px;border:1px solid #e3dccb;border-radius:14px;background:#fbf9f2;">{}</div>"#,
                     inner
                 ));
             }
@@ -675,21 +675,21 @@ pub fn render_recipient_email(
         if !direct.blocks.is_empty() {
             text.push_str(&format!("\n{extra_note}\n"));
             body_html.push_str(&format!(
-                r#"<p style="margin:18px 0 0;font-size:14px;color:#525d6c;">{}</p>"#,
+                r#"<p style="margin:18px 0 0;font-size:14px;color:#5f6454;">{}</p>"#,
                 escape_html(extra_note)
             ));
         }
         if is_split_channel {
             text.push_str(&format!("\n{split_note}\n"));
             body_html.push_str(&format!(
-                r#"<p style="margin:10px 0 0;font-size:14px;color:#525d6c;">{}</p>"#,
+                r#"<p style="margin:10px 0 0;font-size:14px;color:#5f6454;">{}</p>"#,
                 escape_html(split_note)
             ));
         }
         text.push_str(&format!("\n{open_btn}:\n{portal_link}\n"));
-        body_html.push_str(&render_button(portal_link, open_btn, "#265367"));
+        body_html.push_str(&render_button(portal_link, open_btn, "#586534"));
         body_html.push_str(&format!(
-            r#"<p style="margin:8px 0 0;font-size:13px;color:#525d6c;">{}<br><a href="{url}" style="color:#265367;word-break:break-all;">{url}</a></p>"#,
+            r#"<p style="margin:8px 0 0;font-size:13px;color:#5f6454;">{}<br><a href="{url}" style="color:#586534;word-break:break-all;">{url}</a></p>"#,
             escape_html(link_label),
             url = escape_html(portal_link),
         ));
@@ -1030,9 +1030,9 @@ pub fn render_guardian_confirm_email(
 
     let text = format!("{heading},\n\n{intro}\n\n{btn}:\n{confirm_link}\n");
     let body_html = format!(
-        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#525d6c;">{fallback}<br><a href="{url}" style="color:#225468;word-break:break-all;">{url}</a></p>"#,
+        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#5f6454;">{fallback}<br><a href="{url}" style="color:#586534;word-break:break-all;">{url}</a></p>"#,
         intro = escape_html(&intro),
-        btn_html = render_button(confirm_link, btn, "#1b6847"),
+        btn_html = render_button(confirm_link, btn, "#586534"),
         fallback = escape_html(fallback),
         url = escape_html(confirm_link),
     );
@@ -1428,5 +1428,35 @@ mod tests {
             let (ut, ub) = guardian_unconfirmed_owner_alert(code, "Sam");
             assert!(!ut.is_empty() && !ub.is_empty());
         }
+    }
+
+    #[test]
+    fn html_emails_use_organic_palette_without_legacy_colors() {
+        let content = Tier1EmailContent {
+            intro_message: Some("Intro".into()),
+            blocks: vec![DirectEmailBlock::Letter {
+                title: "Lettera".into(),
+                markdown: "Ciao".into(),
+            }],
+            include_portal_link: true,
+            is_email_direct_mode: true,
+        };
+        let samples = [
+            render_reminder_email("it", "Alex", 1, 3, "https://v.example/checkin/t"),
+            render_grace_email("it", "Alex", "https://v.example/checkin/t"),
+            render_guardian_email("it", "Sam", "Alex", "https://v.example/g/t"),
+            render_guardian_confirm_email("it", "Sam", "Alex", "https://v.example/g/t"),
+            render_recipient_email("it", "Mia", "Alex", "https://v.example/p/t", &content, true),
+            render_smtp_test_email("it"),
+        ];
+        let legacy = ["#265367", "#225468", "#1b6546", "#1b6847", "#9c2b2c"];
+        for email in &samples {
+            assert!(email.html.contains("#f6f3ea"));
+            assert!(email.html.contains("#586534"));
+            for old in legacy {
+                assert!(!email.html.contains(old), "found legacy color {old}");
+            }
+        }
+        assert!(samples[1].html.contains("#9c3f35"));
     }
 }

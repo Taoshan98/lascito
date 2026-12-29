@@ -6,6 +6,7 @@
     Clock,
     Download,
     HardDrive,
+    Info,
     ShieldCheck,
     User,
     UserCheck,
@@ -18,6 +19,7 @@
   import { t, type DictKey, type Locale } from '../lib/i18n';
   import { toast } from '../lib/toast';
   import { detectPasskeyCapabilities } from '../lib/webauthn';
+  import AboutTab from './settings/AboutTab.svelte';
   import ActivityTab from './settings/ActivityTab.svelte';
   import GuardiansTab from './settings/GuardiansTab.svelte';
   import NotificationsTab from './settings/NotificationsTab.svelte';
@@ -37,8 +39,10 @@
     type S3Cfg,
     type SmtpCfg,
     type SwitchCfg,
+    type SystemInfo,
     type TabId,
     type TgCfg,
+    type UpdateCheckResult,
   } from './settings/types';
 
   let {
@@ -96,6 +100,7 @@
   let guardians = $state<GuardianItem[]>([]);
   let healthLog = $state<HealthLogItem[]>([]);
   let audit = $state<AuditItem[]>([]);
+  let systemInfo = $state<SystemInfo | null>(null);
 
   let s3 = $state<S3Cfg>({
     enabled: false,
@@ -143,7 +148,7 @@
 
   async function loadAll() {
     try {
-      const [sw, s, tr, ch, s3r, g, hl, au, pk, oi] = await Promise.all([
+      const [sw, s, tr, ch, s3r, g, hl, au, pk, oi, si] = await Promise.all([
         apiFetch<{ config: SwitchCfg }>('/switch'),
         apiFetch<Omit<SmtpCfg, 'password'>>('/notifications/smtp'),
         apiFetch<Omit<TgCfg, 'bot_token'>>('/notifications/telegram'),
@@ -154,6 +159,7 @@
         apiFetch<{ entries: AuditItem[] }>('/audit?limit=40'),
         apiFetch<{ rp_id: string; user_id: string; credentials: PasskeyView[] }>('/auth/passkeys'),
         apiFetch<Omit<OidcCfg, 'client_secret'>>('/auth/oidc/config'),
+        apiFetch<SystemInfo>('/system/info'),
       ]);
       switchCfg = {
         ...sw.config,
@@ -171,6 +177,7 @@
       passkeyUserId = pk.user_id;
       passkeys = pk.credentials;
       oidcCfg = { ...oi, client_secret: '' };
+      systemInfo = si;
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
@@ -201,6 +208,7 @@
     'storage',
     'security',
     'activity',
+    'about',
   ];
 
   function handleTabKeydown(e: KeyboardEvent, id: TabId) {
@@ -307,6 +315,7 @@
       items: [
         { id: 'security', label: t(locale, 'tabSecurity'), icon: ShieldCheck },
         { id: 'activity', label: t(locale, 'tabActivity'), icon: Activity },
+        { id: 'about', label: t(locale, 'tabAbout'), icon: Info },
       ],
     },
   ]);
@@ -408,6 +417,17 @@
         />
       {:else if activeTab === 'activity'}
         <ActivityTab {locale} {audit} />
+      {:else if activeTab === 'about'}
+        <AboutTab
+          {locale}
+          {systemInfo}
+          onUpdateChecked={async (res: UpdateCheckResult) => {
+            if (systemInfo) {
+              systemInfo = { ...systemInfo, cached_update: res };
+            }
+            await onAuthChange();
+          }}
+        />
       {/if}
     </div>
   </div>

@@ -146,6 +146,25 @@ export interface S3Cfg {
   last_error: string | null;
 }
 
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_name: string;
+  published_at: string | null;
+  checked_at: number;
+}
+
+export interface SystemInfo {
+  version: string;
+  repository: string;
+  releases_url: string;
+  license: string;
+  image: string;
+  cached_update: UpdateCheckResult | null;
+}
+
 export const TAB_IDS = [
   'timing',
   'notifications',
@@ -154,6 +173,7 @@ export const TAB_IDS = [
   'security',
   'profile',
   'activity',
+  'about',
 ] as const;
 export type TabId = (typeof TAB_IDS)[number];
 

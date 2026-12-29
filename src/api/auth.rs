@@ -72,10 +72,20 @@ pub async fn status(State(state): State<AppState>, jar: CookieJar) -> AppResult<
         .await
         .unwrap_or(0);
 
+        let cached_update = state.cached_update.lock().ok().and_then(|g| g.clone());
+        let update_available = cached_update
+            .as_ref()
+            .map(|u| u.update_available)
+            .unwrap_or(false);
+        let latest_version = cached_update.as_ref().map(|u| u.latest_version.clone());
+
         Ok(Json(json!({
             "initialized": true,
             "authenticated": true,
             "csrf_token": s.csrf_token,
+            "version": env!("CARGO_PKG_VERSION"),
+            "update_available": update_available,
+            "latest_version": latest_version,
             "passkeys_enabled": passkey_count > 0,
             "oidc_enabled": oidc_enabled,
             "oidc_provider_name": oidc_provider_name,

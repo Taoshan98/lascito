@@ -50,6 +50,9 @@
   let passkeysEnabled = $state(false);
   let oidcEnabled = $state(false);
   let oidcProviderName = $state('SSO');
+  let appVersion = $state('');
+  let updateAvailable = $state(false);
+  let latestVersion = $state<string | null>(null);
   let owner = $state<OwnerInfo | null>(null);
   let sidebarCollapsed = $state(false);
 
@@ -89,6 +92,9 @@
         passkeys_enabled?: boolean;
         oidc_enabled?: boolean;
         oidc_provider_name?: string;
+        version?: string;
+        update_available?: boolean;
+        latest_version?: string | null;
         csrf_token?: string;
         locale: Locale;
         owner?: OwnerInfo;
@@ -99,6 +105,9 @@
       passkeysEnabled = Boolean(st.passkeys_enabled);
       oidcEnabled = Boolean(st.oidc_enabled);
       oidcProviderName = st.oidc_provider_name || 'SSO';
+      appVersion = st.version ?? '';
+      updateAvailable = Boolean(st.update_available);
+      latestVersion = st.latest_version ?? null;
       owner = st.owner ?? null;
       if (st.csrf_token) setCsrfToken(st.csrf_token);
       if (st.initialized) {
@@ -284,6 +293,22 @@
             <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
           </button>
         </div>
+        {#if appVersion}
+          <button
+            type="button"
+            class="sidebar-version-btn"
+            aria-current={urlPath === '/settings' && settingsTab === 'about' ? 'page' : undefined}
+            title={updateAvailable && latestVersion
+              ? `v${appVersion} — ${t(locale, 'aboutUpdateAvailable')}: v${latestVersion}`
+              : `Lascito v${appVersion}`}
+            onclick={() => navigate('/settings?tab=about')}
+          >
+            <span class="tabular-nums">v{appVersion}</span>
+            {#if updateAvailable}
+              <span class="status-dot status-dot-warn" aria-hidden="true"></span>
+            {/if}
+          </button>
+        {/if}
       </div>
     </aside>
 

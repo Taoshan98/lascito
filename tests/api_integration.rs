@@ -4261,3 +4261,173 @@ async fn login_accepts_username_or_case_insensitive_email_with_2step_otp() {
     assert_eq!(s2["ok"], true);
     assert!(s2["csrf_token"].as_str().is_some());
 }
+
+#[tokio::test]
+async fn system_info_and_update_check_roundtrip() {
+    use axum::routing::get;
+    use axum::{Json as AxJson, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let return_newer = Arc::new(AtomicBool::new(true));
+    let flag = return_newer.clone();
+    let mock = Router::new().route(
+        "/releases/latest",
+        get(move || {
+            let is_newer = flag.load(Ordering::SeqCst);
+            async move {
+                if is_newer {
+                    AxJson(json!({
+                        "tag_name": "v99.0.0",
+                        "html_url": "https://github.com/Taoshan98/lascito/releases/tag/v99.0.0",
+                        "name": "Lascito v99.0.0",
+                        "published_at": "2026-12-29T12:00:00Z"
+                    }))
+                } else {
+                    AxJson(json!({
+                        "tag_name": "v1.0.0",
+                        "html_url": "https://github.com/Taoshan98/lascito/releases/tag/v1.0.0",
+                        "name": "Lascito v1.0.0",
+                        "published_at": "2026-01-01T12:00:00Z"
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::for_tests(dir.path());
+    cfg.github_releases_api_url = format!("http://{mock_addr}/releases/latest");
+    cfg.ensure_dirs().unwrap();
+    let mk = Arc::new(load_or_create_master_key(&cfg.master_key_file).unwrap());
+    let pool = open_and_migrate(&cfg.db_path).await.unwrap();
+    let state = AppState::new(pool, cfg, mk);
+    state.store.ensure_root().unwrap();
+    let app = build_router(state);
+
+    // Unauthenticated requests are rejected and auth/status does not leak version
+    let (st_unauth, _, _) =
+        send_json(&app, Method::GET, "/api/v1/system/info", None, None, None).await;
+    assert_eq!(st_unauth, StatusCode::UNAUTHORIZED);
+
+    let (st_setup, h_setup, setup_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        None,
+        Some(json!({
+            "username": "alice",
+            "email": "alice@example.com",
+            "password": "CorrectHorseBatteryStaple1!",
+            "locale": "it"
+        })),
+    )
+    .await;
+    assert_eq!(st_setup, StatusCode::OK, "setup failed: {setup_body}");
+    let cookie = extract_cookie(&h_setup);
+    let csrf = setup_body["csrf_token"].as_str().unwrap().to_string();
+
+    let (st_info0, _, info0) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/system/info",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_info0, StatusCode::OK);
+    assert_eq!(info0["version"], env!("CARGO_PKG_VERSION"));
+    assert!(info0["cached_update"].is_null());
+
+    // Authenticated status includes version, update_available = false initially
+    let (st_auth0, _, auth0) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/status",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_auth0, StatusCode::OK);
+    assert_eq!(auth0["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(auth0["update_available"], false);
+
+    // Check update when newer release exists (CSRF required)
+    let (st_no_csrf, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/system/check-update",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_no_csrf, StatusCode::FORBIDDEN);
+
+    let (st_chk1, _, chk1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/system/check-update",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_chk1, StatusCode::OK, "check-update failed: {chk1}");
+    assert_eq!(chk1["update_available"], true);
+    assert_eq!(chk1["latest_version"], "99.0.0");
+
+    // Propagated to /auth/status and /system/info
+    let (_, _, auth1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/status",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(auth1["update_available"], true);
+    assert_eq!(auth1["latest_version"], "99.0.0");
+
+    let (_, _, info1) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/system/info",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(info1["cached_update"]["latest_version"], "99.0.0");
+
+    // Check update when older release returned
+    return_newer.store(false, Ordering::SeqCst);
+    let (st_chk2, _, chk2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/system/check-update",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_chk2, StatusCode::OK);
+    assert_eq!(chk2["update_available"], false);
+    assert_eq!(chk2["latest_version"], "1.0.0");
+
+    // Unauthenticated status must NOT expose version
+    let (_, _, unauth_status) =
+        send_json(&app, Method::GET, "/api/v1/auth/status", None, None, None).await;
+    assert!(unauth_status.get("version").is_none());
+
+    server_task.abort();
+}
