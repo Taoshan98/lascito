@@ -28,16 +28,19 @@
     id = 'lt-md',
     placeholder = '',
     required = false,
+    fullHeight = false,
+    mode = $bindable<'write' | 'preview' | 'split'>('split'),
     value = $bindable(''),
   }: {
     locale: Locale;
     id?: string;
     placeholder?: string;
     required?: boolean;
+    fullHeight?: boolean;
+    mode?: 'write' | 'preview' | 'split';
     value: string;
   } = $props();
 
-  let mode = $state<'write' | 'preview' | 'split'>('split');
   let taEl: HTMLTextAreaElement | undefined = $state();
   let previewEl: HTMLElement | undefined = $state();
   let calloutKind = $state<'NOTE' | 'TIP' | 'IMPORTANT' | 'WARNING'>('NOTE');
@@ -247,11 +250,13 @@
       <textarea
         bind:this={taEl}
         {id}
-        rows="12"
+        rows={fullHeight ? 20 : 12}
         {placeholder}
         {required}
         class="font-mono text-sm leading-relaxed"
-        style="min-height: 18rem; max-height: 28rem;"
+        style={fullHeight
+          ? 'min-height: clamp(24rem, 58vh, 48rem); resize: vertical;'
+          : 'min-height: 18rem; max-height: 28rem;'}
         onkeydown={handleKeydown}
         bind:value
       ></textarea>
@@ -259,8 +264,8 @@
 
     <div class={mode === 'write' ? 'hidden' : mode === 'split' ? 'hidden lg:block' : 'block'}>
       <div
-        class="rounded-2xl border p-5 min-h-[18rem] max-h-[28rem] overflow-y-auto prose-letter prose-editorial"
-        style="border-color: var(--border); background-color: var(--surface-elevated); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);"
+        class="rounded-2xl border p-5 overflow-y-auto prose-letter prose-editorial"
+        style="border-color: var(--border); background-color: var(--surface-elevated); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track); {fullHeight ? 'min-height: clamp(24rem, 58vh, 48rem);' : 'min-height: 18rem; max-height: 28rem;'}"
         bind:this={previewEl}
       ></div>
     </div>

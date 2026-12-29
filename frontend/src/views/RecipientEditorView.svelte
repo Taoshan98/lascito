@@ -5,6 +5,7 @@
     ArrowDown,
     ArrowLeft,
     ArrowUp,
+    CircleAlert,
     CircleCheck,
     Clock,
     Eye,
@@ -12,6 +13,7 @@
     Image,
     LayoutTemplate,
     Link2,
+    LoaderCircle,
     Lock,
     Mail,
     Mic,
@@ -23,7 +25,6 @@
   } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
-  import MarkdownEditor from '../components/MarkdownEditor.svelte';
   import MediaRecorderModal from '../components/MediaRecorderModal.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import Skeleton from '../components/Skeleton.svelte';
@@ -42,7 +43,12 @@
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
   import { formatItemType, formatRecipientStatus, formatTier, initials } from '../lib/labels';
-  import { getSessionDek, setSessionDek } from '../lib/sessionKeys';
+  import {
+    getSessionDek,
+    getSessionPartB,
+    setSessionDek,
+    setSessionPartB,
+  } from '../lib/sessionKeys';
   import { combineShares, parseShare, SHAMIR_KEY_CHECK_VALUE, type ShamirThresholdEnvelope } from '../lib/shamir';
   import { getEnvelopeTemplates, type EnvelopeTemplate } from '../lib/templates';
 
@@ -85,12 +91,26 @@
   let error = $state('');
   let feedback = $state('');
   let busy = $state(false);
+  interface UploadQueueItem {
+    id: string;
+    name: string;
+    file: Blob;
+    contentType: string;
+    size: number;
+    status: 'pending' | 'encrypting' | 'uploading' | 'done' | 'error' | 'cancelled';
+    percent: number;
+    loaded: number;
+    total: number;
+    error?: string;
+  }
+
   let uploading = $state(false);
-  let uploadPhase = $state<'encrypt' | 'upload'>('upload');
-  let uploadPercent = $state(0);
-  let uploadLoaded = $state(0);
-  let uploadTotal = $state(0);
+  let uploadQueue = $state<UploadQueueItem[]>([]);
+  let uploadCurrentIndex = $state(0);
   let uploadAbort: AbortController | null = null;
+  let uploadCancelRequested = false;
+  let dragDepth = $state(0);
+  let isDragging = $derived(dragDepth > 0);
 
   // Transient client-side unlocking material (never persisted on server!)
   let e2eePassphrase = $state('');
@@ -101,18 +121,12 @@
   let shamirInputs = $state<string[]>(['', '']);
 
   // Dialog refs
-  let letterDialog: HTMLDialogElement | undefined = $state();
   let refDialog: HTMLDialogElement | undefined = $state();
   let editRecDialog: HTMLDialogElement | undefined = $state();
   let deleteRecDialog: HTMLDialogElement | undefined = $state();
   let templateDialog: HTMLDialogElement | undefined = $state();
   let recorderModal: { open: () => Promise<void> } | undefined = $state();
 
-  // Letter composer state (create & edit)
-  let editingLetterId = $state<string | null>(null);
-  let letterTitle = $state('');
-  let letterMarkdown = $state('');
-  let letterIncludeEmail = $state(false);
   let templatesList = $derived(getEnvelopeTemplates(locale));
 
   // Note / link state (create & edit)
@@ -157,8 +171,11 @@
   async function load(withPartB?: string) {
     try {
       const headers: Record<string, string> = {};
-      const pb = (withPartB ?? (tier2Unlocked ? splitPartB : '')).trim();
-      if (pb) headers['X-Part-B'] = pb;
+      const pb = (withPartB ?? getSessionPartB(recipientId) ?? (tier2Unlocked ? splitPartB : '')).trim();
+      if (pb) {
+        headers['X-Part-B'] = pb;
+        if (!splitPartB) splitPartB = pb;
+      }
       const res = await apiFetch<{ recipient: RecipientDetail; items: Item[] }>(
         `/recipients/${recipientId}`,
         { headers },
@@ -166,9 +183,17 @@
       rec = res.recipient;
       items = res.items;
       tier2Unlocked = Boolean(res.recipient.tier2_unlocked);
-      if (res.recipient.security_tier === 'shamir_threshold') {
+      if (tier2Unlocked && pb) {
+        setSessionPartB(res.recipient.id, pb);
+      }
+      if (
+        res.recipient.security_tier === 'e2ee_passphrase' ||
+        res.recipient.security_tier === 'shamir_threshold'
+      ) {
         const cached = getSessionDek(res.recipient.id);
         if (cached && !unlockedDek) unlockedDek = cached;
+      }
+      if (res.recipient.security_tier === 'shamir_threshold') {
         const env = res.recipient.key_envelope as unknown as ShamirThresholdEnvelope;
         const k = Math.max(2, Number(env?.threshold) || 2);
         if (shamirInputs.length < k) {
@@ -186,9 +211,13 @@
     e.preventDefault();
     error = '';
     feedback = '';
-    await load(splitPartB);
+    const trimmed = splitPartB.trim();
+    await load(trimmed);
     if (tier2Unlocked) {
+      setSessionPartB(recipientId, trimmed);
       feedback = t(locale, 'envelopeUnlocked');
+    } else {
+      error = t(locale, 'invalidSecretPhrase');
     }
   }
 
@@ -199,7 +228,9 @@
     feedback = '';
     try {
       const env = rec.key_envelope as unknown as E2eePassphraseEnvelope;
-      unlockedDek = await unwrapDekWithPassphrase(e2eePassphrase, rec.id, env);
+      const dek = await unwrapDekWithPassphrase(e2eePassphrase, rec.id, env);
+      unlockedDek = dek;
+      setSessionDek(rec.id, dek);
       e2eePassphrase = '';
       feedback = t(locale, 'envelopeUnlocked');
     } catch {
@@ -304,20 +335,14 @@
   }
 
   function openNewLetter() {
-    editingLetterId = null;
-    letterTitle = '';
-    letterMarkdown = '';
-    letterIncludeEmail = false;
-    letterDialog?.showModal();
+    if (!rec) return;
+    navigate(`/recipients/${rec.id}/letter/new`);
   }
 
   async function applyTemplate(tpl: EnvelopeTemplate) {
+    if (!rec) return;
     await closeDialog(templateDialog);
-    editingLetterId = null;
-    letterTitle = tpl.title;
-    letterMarkdown = tpl.markdown;
-    letterIncludeEmail = false;
-    letterDialog?.showModal();
+    navigate(`/recipients/${rec.id}/letter/new?template=${encodeURIComponent(tpl.id)}`);
   }
 
   function templateCategoryLabel(cat: EnvelopeTemplate['category']): string {
@@ -334,13 +359,8 @@
   }
 
   function openEditLetter(item: Item) {
-    const decoded = decodeItem(item);
-    if (!decoded) return;
-    editingLetterId = item.id;
-    letterTitle = decoded.title;
-    letterMarkdown = String(decoded.payload.markdown ?? '');
-    letterIncludeEmail = Boolean(item.include_in_email);
-    letterDialog?.showModal();
+    if (!rec) return;
+    navigate(`/recipients/${rec.id}/letter/${item.id}`);
   }
 
   function openNewRef() {
@@ -475,58 +495,6 @@
     };
   }
 
-  async function saveLetter(e: SubmitEvent) {
-    e.preventDefault();
-    if (!rec) return;
-    busy = true;
-    error = '';
-    try {
-      const itemId = editingLetterId ?? crypto.randomUUID();
-      const payloadObj = { markdown: letterMarkdown };
-      let title: string = letterTitle;
-      let payload: unknown = payloadObj;
-
-      if (isDekE2ee || isXWing) {
-        const enc = encryptClientItemPayload(itemId, letterTitle, payloadObj);
-        title = enc.title;
-        payload = enc.payload;
-      }
-
-      if (editingLetterId) {
-        await apiFetch(`/recipients/${rec.id}/items/${itemId}`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            title,
-            payload,
-            include_in_email: rec.security_tier === 'silent_link' ? letterIncludeEmail : false,
-            split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
-          }),
-        });
-      } else {
-        await apiFetch(`/recipients/${rec.id}/items`, {
-          method: 'POST',
-          body: JSON.stringify({
-            id: itemId,
-            item_type: 'letter',
-            title,
-            payload,
-            include_in_email: rec.security_tier === 'silent_link' ? letterIncludeEmail : false,
-            split_part_b: rec.security_tier === 'split_channel' ? splitPartB : undefined,
-          }),
-        });
-      }
-      await closeDialog(letterDialog);
-      editingLetterId = null;
-      letterTitle = '';
-      letterMarkdown = '';
-      await load();
-    } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
-    } finally {
-      busy = false;
-    }
-  }
-
   async function saveExternalRef(e: SubmitEvent) {
     e.preventDefault();
     if (!rec) return;
@@ -583,93 +551,209 @@
   }
 
   function cancelUpload() {
+    uploadCancelRequested = true;
     uploadAbort?.abort();
+  }
+
+  function clearFinishedQueue() {
+    if (!uploading) uploadQueue = [];
+  }
+
+  function handleDragEnter(e: DragEvent) {
+    e.preventDefault();
+    dragDepth += 1;
+  }
+
+  function handleDragOver(e: DragEvent) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }
+
+  function handleDragLeave(e: DragEvent) {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+  }
+
+  function handleDrop(e: DragEvent) {
+    e.preventDefault();
+    dragDepth = 0;
+    if (uploading || !e.dataTransfer?.files?.length) return;
+    const files = Array.from(e.dataTransfer.files).filter((f) => f.size > 0);
+    if (files.length > 0) {
+      void enqueueFiles(files);
+    }
   }
 
   async function handleFileUpload(e: Event) {
     const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file || !rec) return;
-    await uploadMediaBlob(file, file.name, file.type || 'application/octet-stream', () => {
-      input.value = '';
+    const files = input.files ? Array.from(input.files).filter((f) => f.size > 0) : [];
+    input.value = '';
+    if (files.length === 0 || !rec) return;
+    await enqueueFiles(files);
+  }
+
+  async function enqueueFiles(files: File[]) {
+    if (!rec || uploading || files.length === 0) return;
+    await processUploadEntries(
+      files.map((file) => ({
+        id: crypto.randomUUID(),
+        name: file.name,
+        file,
+        contentType: file.type || 'application/octet-stream',
+        size: file.size,
+        status: 'pending' as const,
+        percent: 0,
+        loaded: 0,
+        total: file.size,
+      })),
+    );
+  }
+
+  async function uploadSingleEntry(entry: UploadQueueItem): Promise<void> {
+    if (!rec) throw new Error('Missing recipient');
+    const itemId = crypto.randomUUID();
+    const fd = new FormData();
+    // Metadata fields MUST precede `file` for constant-RAM streaming upload.
+    fd.append('item_id', itemId);
+    fd.append('original_name', entry.name);
+    fd.append('content_type', entry.contentType || 'application/octet-stream');
+
+    const headers: Record<string, string> = {};
+    if (isXWing) {
+      if (!xwingPubkey) throw new Error(t(locale, 'inviteCardDesc'));
+      entry.status = 'encrypting';
+      const itemDek = randomBytes(32);
+      const xwing_key = wrapItemDekWithXWing(xwingPubkey, rec.id, itemId, itemDek);
+      const pt = new Uint8Array(await entry.file.arrayBuffer());
+      const encrypted = encryptLsct(itemDek, rec.id, itemId, pt);
+      fd.append('client_encrypted', 'true');
+      fd.append('title', encryptItemField(itemDek, rec.id, `${itemId}:title`, entry.name));
+      fd.append('payload', JSON.stringify({ v: 1, xwing_key }));
+      fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), entry.name);
+    } else if (isDekE2ee) {
+      if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
+      entry.status = 'encrypting';
+      const pt = new Uint8Array(await entry.file.arrayBuffer());
+      const encrypted = encryptLsct(unlockedDek, rec.id, itemId, pt);
+      fd.append('client_encrypted', 'true');
+      fd.append('title', encryptItemField(unlockedDek, rec.id, `${itemId}:title`, entry.name));
+      fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), entry.name);
+    } else {
+      fd.append('title', entry.name);
+      if (rec.security_tier === 'split_channel') {
+        headers['X-Part-B'] = splitPartB.trim();
+      }
+      fd.append('file', entry.file, entry.name);
+    }
+
+    if (uploadCancelRequested) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    entry.status = 'uploading';
+    await uploadFormDataWithProgress(`/recipients/${rec.id}/media`, fd, {
+      headers,
+      signal: uploadAbort?.signal,
+      onProgress: (info) => {
+        entry.percent = info.percent;
+        entry.loaded = info.loaded;
+        entry.total = info.total;
+      },
     });
   }
 
-  async function uploadMediaBlob(
-    file: Blob,
-    fileName: string,
-    contentType: string,
-    onDone?: () => void,
-  ) {
-    if (!rec) return;
+  async function processUploadEntries(entries: UploadQueueItem[]) {
+    if (!rec || uploading || entries.length === 0) return;
     uploading = true;
-    uploadPhase = isXWing || isDekE2ee ? 'encrypt' : 'upload';
-    uploadPercent = 0;
-    uploadLoaded = 0;
-    uploadTotal = file.size;
-    uploadAbort = new AbortController();
+    uploadCancelRequested = false;
+    uploadQueue = entries;
+    uploadCurrentIndex = 0;
     error = '';
     feedback = '';
-    try {
-      const itemId = crypto.randomUUID();
-      const fd = new FormData();
-      // Metadata fields MUST precede `file` for constant-RAM streaming upload.
-      fd.append('item_id', itemId);
-      fd.append('original_name', fileName);
-      fd.append('content_type', contentType || 'application/octet-stream');
 
-      const headers: Record<string, string> = {};
-      if (isXWing) {
-        if (!xwingPubkey) throw new Error(t(locale, 'inviteCardDesc'));
-        const itemDek = randomBytes(32);
-        const xwing_key = wrapItemDekWithXWing(xwingPubkey, rec.id, itemId, itemDek);
-        const pt = new Uint8Array(await file.arrayBuffer());
-        const encrypted = encryptLsct(itemDek, rec.id, itemId, pt);
-        fd.append('client_encrypted', 'true');
-        fd.append('title', encryptItemField(itemDek, rec.id, `${itemId}:title`, fileName));
-        fd.append('payload', JSON.stringify({ v: 1, xwing_key }));
-        fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), fileName);
-      } else if (isDekE2ee) {
-        if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
-        const pt = new Uint8Array(await file.arrayBuffer());
-        const encrypted = encryptLsct(unlockedDek, rec.id, itemId, pt);
-        fd.append('client_encrypted', 'true');
-        fd.append('title', encryptItemField(unlockedDek, rec.id, `${itemId}:title`, fileName));
-        fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), fileName);
-      } else {
-        fd.append('title', fileName);
-        if (rec.security_tier === 'split_channel') {
-          headers['X-Part-B'] = splitPartB.trim();
+    let doneCount = 0;
+    let failCount = 0;
+    let cancelled = false;
+
+    for (let i = 0; i < uploadQueue.length; i++) {
+      if (uploadCancelRequested) {
+        uploadQueue[i].status = 'cancelled';
+        cancelled = true;
+        continue;
+      }
+      uploadCurrentIndex = i;
+      uploadAbort = new AbortController();
+      try {
+        await uploadSingleEntry(uploadQueue[i]);
+        uploadQueue[i].status = 'done';
+        uploadQueue[i].percent = 100;
+        uploadQueue[i].loaded = uploadQueue[i].total;
+        doneCount += 1;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          uploadQueue[i].status = 'cancelled';
+          cancelled = true;
+          uploadCancelRequested = true;
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          uploadQueue[i].status = 'error';
+          uploadQueue[i].error = msg;
+          failCount += 1;
         }
-        fd.append('file', file, fileName);
+      } finally {
+        uploadAbort = null;
       }
+    }
 
-      uploadPhase = 'upload';
-      await uploadFormDataWithProgress(`/recipients/${rec.id}/media`, fd, {
-        headers,
-        signal: uploadAbort.signal,
-        onProgress: (info) => {
-          uploadPercent = info.percent;
-          uploadLoaded = info.loaded;
-          uploadTotal = info.total;
-        },
-      });
-      toast.success(t(locale, 'fileSaved'));
-      onDone?.();
-      await load();
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        toast.info(t(locale, 'uploadCancelled'));
+    uploading = false;
+    await load();
+
+    if (cancelled) {
+      toast.info(tf(locale, 'uploadSummaryCancelled', { ok: doneCount }));
+    } else if (failCount === 0) {
+      if (uploadQueue.length === 1) {
+        toast.success(t(locale, 'fileSaved'));
       } else {
-        const msg = err instanceof Error ? err.message : String(err);
-        error = msg;
-        toast.error(msg);
+        toast.success(tf(locale, 'uploadSummaryAllOk', { count: doneCount }));
       }
-    } finally {
-      uploading = false;
-      uploadAbort = null;
+      uploadQueue = [];
+    } else {
+      toast.warning(
+        tf(locale, 'uploadSummaryPartial', {
+          ok: doneCount,
+          total: uploadQueue.length,
+          failed: failCount,
+        }),
+      );
     }
   }
+
+  async function uploadMediaBlob(file: Blob, fileName: string, contentType: string) {
+    await processUploadEntries([
+      {
+        id: crypto.randomUUID(),
+        name: fileName,
+        file,
+        contentType: contentType || 'application/octet-stream',
+        size: file.size,
+        status: 'pending',
+        percent: 0,
+        loaded: 0,
+        total: file.size,
+      },
+    ]);
+  }
+
+  let activeUploadItem = $derived(uploadQueue[uploadCurrentIndex] ?? null);
+  let overallUploadPercent = $derived.by(() => {
+    if (uploadQueue.length === 0) return 0;
+    const sum = uploadQueue.reduce((acc, q) => {
+      if (q.status === 'done') return acc + 100;
+      if (q.status === 'uploading') return acc + q.percent;
+      return acc;
+    }, 0);
+    return Math.round(sum / uploadQueue.length);
+  });
 
   async function removeItem(itemId: string) {
     if (!rec) return;
@@ -766,25 +850,85 @@
     <AlertBanner kind="success" message={feedback} {locale} onDismiss={() => (feedback = '')} />
   {/if}
 
-  {#if uploading}
+  {#if uploadQueue.length > 0}
     <div class="card space-y-3" role="status" aria-live="polite">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
-          <p class="text-sm font-semibold">
-            {uploadPhase === 'encrypt' ? t(locale, 'uploadPhaseEncrypt') : t(locale, 'uploadPhaseUpload')}
+          <p class="text-sm font-semibold tabular-nums">
+            {tf(locale, 'uploadQueueProgress', {
+              current: Math.min(uploadCurrentIndex + 1, uploadQueue.length),
+              total: uploadQueue.length,
+            })}
+            {#if uploading && activeUploadItem}
+              — {activeUploadItem.status === 'encrypting'
+                ? t(locale, 'uploadPhaseEncrypt')
+                : `${t(locale, 'uploadPhaseUpload')} ${activeUploadItem.percent}%`}
+            {/if}
           </p>
-          <p class="text-xs tabular-nums" style="color: var(--ink-muted)">
-            {uploadPercent}% · {formatBytes(uploadLoaded)} / {formatBytes(uploadTotal)}
-          </p>
+          {#if uploading && activeUploadItem}
+            <p class="text-xs tabular-nums truncate" style="color: var(--ink-muted)">
+              {activeUploadItem.name} · {formatBytes(activeUploadItem.loaded)} / {formatBytes(activeUploadItem.total)}
+            </p>
+          {/if}
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" onclick={cancelUpload}>
-          <X size={14} strokeWidth={2} aria-hidden="true" />
-          <span>{t(locale, 'uploadCancel')}</span>
-        </button>
+        {#if uploading}
+          <button type="button" class="btn btn-secondary btn-sm shrink-0" onclick={cancelUpload}>
+            <X size={14} strokeWidth={2} aria-hidden="true" />
+            <span>{t(locale, 'uploadCancel')}</span>
+          </button>
+        {:else}
+          <button type="button" class="btn btn-ghost btn-icon shrink-0" aria-label={t(locale, 'close')} onclick={clearFinishedQueue}>
+            <X size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+        {/if}
       </div>
-      <div class="progress-track">
-        <div class="progress-fill" style="width: {uploadPercent}%"></div>
-      </div>
+
+      <progress
+        class="upload-progress"
+        value={overallUploadPercent}
+        max="100"
+        aria-label={tf(locale, 'uploadQueueProgress', {
+          current: Math.min(uploadCurrentIndex + 1, uploadQueue.length),
+          total: uploadQueue.length,
+        })}
+      ></progress>
+
+      <ul class="space-y-1.5 max-h-40 overflow-y-auto text-xs pt-1" style="scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);">
+        {#each uploadQueue as q (q.id)}
+          <li class="flex items-center justify-between gap-2">
+            <span class="flex items-center gap-2 min-w-0">
+              {#if q.status === 'done'}
+                <CircleCheck size={14} strokeWidth={2} style="color: var(--safe)" class="shrink-0" aria-hidden="true" />
+              {:else if q.status === 'error'}
+                <CircleAlert size={14} strokeWidth={2} style="color: var(--danger)" class="shrink-0" aria-hidden="true" />
+              {:else if q.status === 'encrypting' || q.status === 'uploading'}
+                <LoaderCircle size={14} strokeWidth={2} style="color: var(--accent)" class="shrink-0 animate-spin" aria-hidden="true" />
+              {:else}
+                <Clock size={14} strokeWidth={1.8} style="color: var(--ink-muted)" class="shrink-0" aria-hidden="true" />
+              {/if}
+              <span class="truncate">{q.name}</span>
+            </span>
+            <span
+              class="shrink-0 tabular-nums"
+              style="color: {q.status === 'error' ? 'var(--danger)' : q.status === 'done' ? 'var(--safe)' : 'var(--ink-muted)'}"
+            >
+              {#if q.status === 'done'}
+                {t(locale, 'uploadStatusDone')}
+              {:else if q.status === 'error'}
+                {t(locale, 'uploadStatusError')}
+              {:else if q.status === 'cancelled'}
+                {t(locale, 'uploadCancelled')}
+              {:else if q.status === 'encrypting'}
+                {t(locale, 'uploadPhaseEncrypt')}
+              {:else if q.status === 'uploading'}
+                {q.percent}%
+              {:else}
+                {t(locale, 'uploadStatusPending')}
+              {/if}
+            </span>
+          </li>
+        {/each}
+      </ul>
     </div>
   {/if}
 
@@ -971,12 +1115,32 @@
         <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
         <span>{t(locale, 'recordMediaBtn')}</span>
       </button>
-      <label class={['btn btn-secondary col-span-2 sm:col-span-1', uploading && 'opacity-60 pointer-events-none']}>
-        <Upload size={16} strokeWidth={1.8} aria-hidden="true" />
-        <span>{uploading ? t(locale, 'uploading') : t(locale, 'uploadMedia')}</span>
-        <input type="file" class="visually-hidden" disabled={uploading} onchange={handleFileUpload} />
-      </label>
     </div>
+
+    <!-- Multi-file drag & drop upload zone -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <label
+      class={['dropzone', isDragging && 'dropzone-active', uploading && 'opacity-60 pointer-events-none']}
+      ondragenter={handleDragEnter}
+      ondragover={handleDragOver}
+      ondragleave={handleDragLeave}
+      ondrop={handleDrop}
+    >
+      <span
+        class="inline-flex h-10 w-10 items-center justify-center rounded-xl"
+        style="background-color: var(--card-muted); color: var(--accent)"
+        aria-hidden="true"
+      >
+        <Upload size={19} strokeWidth={1.8} />
+      </span>
+      <span class="text-sm font-semibold" style="color: var(--ink)">
+        {isDragging ? t(locale, 'dropzoneActive') : t(locale, 'dropzoneTitle')}
+      </span>
+      <span class="text-xs" style="color: var(--ink-muted)">
+        {t(locale, 'dropzoneSubtitle')} · <span class="underline">{t(locale, 'dropzoneBrowse')}</span>
+      </span>
+      <input type="file" multiple class="visually-hidden" disabled={uploading} onchange={handleFileUpload} />
+    </label>
 
     <!-- Envelope items -->
     <div class="{items.length > 0 ? 'grid gap-3 2xl:grid-cols-2' : 'space-y-3'}">
@@ -1082,59 +1246,6 @@
     </div>
   {/if}
 </div>
-
-<!-- Letter Composer Dialog -->
-<dialog bind:this={letterDialog} {@attach modalDialog()} class="dialog-editor" aria-labelledby="letter-dlg-title">
-  <div class="dialog-header">
-    <h1 id="letter-dlg-title" class="text-lg sm:text-xl font-bold">
-      {editingLetterId ? t(locale, 'editLetter') : t(locale, 'newLetter')}
-    </h1>
-    <button
-      type="button"
-      class="btn btn-ghost btn-icon"
-      aria-label={t(locale, 'close')}
-      onclick={() => closeDialog(letterDialog)}
-    >
-      <X size={18} strokeWidth={2} aria-hidden="true" />
-    </button>
-  </div>
-
-  <form class="dialog-form" onsubmit={saveLetter}>
-    <div class="dialog-body space-y-4">
-      <div class="grid gap-4 {rec?.security_tier === 'silent_link' ? 'lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end' : ''}">
-        <div>
-          <label for="lt-title" class="field-label">{t(locale, 'title')}</label>
-          <input id="lt-title" type="text" required bind:value={letterTitle} />
-        </div>
-
-        {#if rec?.security_tier === 'silent_link'}
-          <div class="pb-1 lg:max-w-sm">
-            <ToggleSwitch
-              bind:checked={letterIncludeEmail}
-              label={t(locale, 'includeInEmailLabel')}
-              hint={t(locale, 'includeInEmailHint')}
-            />
-          </div>
-        {/if}
-      </div>
-
-      <MarkdownEditor
-        {locale}
-        id="lt-md"
-        placeholder={t(locale, 'letterPlaceholder')}
-        required
-        bind:value={letterMarkdown}
-      />
-    </div>
-
-    <div class="dialog-footer">
-      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(letterDialog)}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
-        {busy ? t(locale, 'saving') : t(locale, 'save')}
-      </button>
-    </div>
-  </form>
-</dialog>
 
 <!-- Note / Link Dialog -->
 <dialog bind:this={refDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="ref-dlg-title">

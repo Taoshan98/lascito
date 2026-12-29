@@ -12,6 +12,7 @@
   import ThemeSwitcher from './components/ThemeSwitcher.svelte';
   import ToastContainer from './components/ToastContainer.svelte';
   import { apiFetch, setCsrfToken } from './lib/api';
+  import { clearSessionKeys } from './lib/sessionKeys';
   import { applyHtmlLang, getInitialLocale, t, type Locale } from './lib/i18n';
   import { initials } from './lib/labels';
   import SetupView from './views/SetupView.svelte';
@@ -19,6 +20,7 @@
   import DashboardView from './views/DashboardView.svelte';
   import RecipientsView from './views/RecipientsView.svelte';
   import RecipientEditorView from './views/RecipientEditorView.svelte';
+  import LetterEditorView from './views/LetterEditorView.svelte';
   import HeartbeatsView from './views/HeartbeatsView.svelte';
   import SettingsView from './views/SettingsView.svelte';
   import SimulationView from './views/SimulationView.svelte';
@@ -104,6 +106,7 @@
     try {
       await apiFetch('/auth/logout', { method: 'POST' });
     } finally {
+      clearSessionKeys();
       setCsrfToken(null);
       authenticated = false;
       owner = null;
@@ -131,7 +134,10 @@
   let guardianMatch = $derived(urlPath.match(/^\/g\/([^/]+)$/));
   let inviteMatch = $derived(urlPath.match(/^\/invite\/([^/]+)$/));
   let checkinMatch = $derived(urlPath.match(/^\/checkin\/([^/]+)$/));
+  let letterNewMatch = $derived(urlPath.match(/^\/recipients\/([^/]+)\/letter\/new$/));
+  let letterEditMatch = $derived(urlPath.match(/^\/recipients\/([^/]+)\/letter\/([^/]+)$/));
   let recipientEditMatch = $derived(urlPath.match(/^\/recipients\/([^/]+)$/));
+  let letterTemplateParam = $derived(new URLSearchParams(urlSearch).get('template'));
   let settingsTab = $derived(new URLSearchParams(urlSearch).get('tab') || 'timing');
 
   let navItems = $derived([
@@ -139,7 +145,11 @@
     {
       p: '/recipients',
       label: t(locale, 'navRecipients'),
-      active: urlPath === '/recipients' || Boolean(recipientEditMatch),
+      active:
+        urlPath === '/recipients' ||
+        Boolean(recipientEditMatch) ||
+        Boolean(letterNewMatch) ||
+        Boolean(letterEditMatch),
       icon: Users,
     },
     { p: '/heartbeats', label: t(locale, 'navHeartbeats'), active: urlPath === '/heartbeats', icon: HeartPulse },
@@ -280,7 +290,21 @@
     <main class="app-main">
       {#key urlPath + urlSearch}
         <div class="view-enter">
-          {#if recipientEditMatch}
+          {#if letterNewMatch}
+            <LetterEditorView
+              {locale}
+              recipientId={letterNewMatch[1]}
+              initialTemplateId={letterTemplateParam}
+              {navigate}
+            />
+          {:else if letterEditMatch}
+            <LetterEditorView
+              {locale}
+              recipientId={letterEditMatch[1]}
+              itemId={letterEditMatch[2]}
+              {navigate}
+            />
+          {:else if recipientEditMatch}
             <RecipientEditorView {locale} recipientId={recipientEditMatch[1]} {navigate} />
           {:else if urlPath === '/recipients'}
             <RecipientsView {locale} {navigate} />
