@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod i18n;
 pub mod notify;
+pub mod restore;
 pub mod scheduler;
 pub mod state_machine;
 pub mod storage;

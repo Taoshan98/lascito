@@ -41,8 +41,11 @@ subtle = "2.6"
 zeroize = { version = "1", features = ["derive"] }
 rand = { version = "0.10", features = ["sys_rng"] }
 
-# Auth & 2FA
+# Auth & 2FA (pure Rust, zero OpenSSL)
 totp-rs = { version = "6", features = ["gen_secret", "qr", "otpauth", "zeroize"] }
+passkey-auth = { version = "0.3", features = ["pqc"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+url = "2"
 
 # Notifications (rustls only — no OpenSSL)
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname", "webpki-roots"] }
@@ -55,3 +58,4 @@ async_zip = { version = "0.0.19", features = ["tokio", "deflate"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+p256 = { version = "0.14", features = ["ecdsa"] }

@@ -954,6 +954,151 @@ pub fn smtp_unhealthy_alert(locale: &str, err: &str) -> (String, String) {
     }
 }
 
+pub fn render_guardian_confirm_email(
+    locale: &str,
+    guardian_name: &str,
+    owner_name: &str,
+    confirm_link: &str,
+) -> RenderedEmail {
+    let loc = SupportedLocale::parse_or_default(locale);
+    let (subject, heading, intro, btn, fallback, footer) = match loc {
+        SupportedLocale::It => (
+            format!("Lascito — Verifica periodica contatto per {owner_name}"),
+            format!("Ciao {guardian_name}"),
+            format!("{owner_name} ti ha indicato come contatto fidato in Lascito. Ti chiediamo solo di confermare con un clic che questo indirizzo email è ancora valido e raggiungibile."),
+            "Confermo che il mio contatto è valido",
+            "Oppure apri questo link:",
+            "Nessuna emergenza: si tratta solo di un controllo periodico di reperibilità.",
+        ),
+        SupportedLocale::En => (
+            format!("Lascito — Periodic contact check for {owner_name}"),
+            format!("Hello {guardian_name}"),
+            format!("{owner_name} listed you as a trusted contact in Lascito. Please confirm with one click that this email address is still active and reachable."),
+            "Confirm my contact is active",
+            "Or open this link:",
+            "There is no emergency: this is just a routine reachability check.",
+        ),
+        SupportedLocale::Es => (
+            format!("Lascito — Verificación periódica para {owner_name}"),
+            format!("Hola {guardian_name}"),
+            format!("{owner_name} te indicó como contacto de confianza en Lascito. Por favor confirma con un clic que este correo sigue siendo válido."),
+            "Confirmar que mi contacto sigue activo",
+            "O abre este enlace:",
+            "No hay ninguna emergencia: es solo una comprobación rutinaria.",
+        ),
+        SupportedLocale::Zh => (
+            format!("Lascito — {owner_name} 的定期联系人确认"),
+            format!("你好 {guardian_name}"),
+            format!("{owner_name} 将你设为 Lascito 的信任联系人。请点击下方按钮确认此联系邮箱仍然有效且可联系。"),
+            "确认我的联系方式有效",
+            "或打开此链接：",
+            "并非紧急情况：这只是一次常规的可达性确认。",
+        ),
+        SupportedLocale::De => (
+            format!("Lascito — Regelmäßige Kontaktprüfung für {owner_name}"),
+            format!("Hallo {guardian_name}"),
+            format!("{owner_name} hat dich als Vertrauensperson in Lascito hinterlegt. Bitte bestätige mit einem Klick, dass diese E-Mail-Adresse noch aktuell ist."),
+            "Bestätigen, dass mein Kontakt aktiv ist",
+            "Oder öffne diesen Link:",
+            "Kein Notfall: Dies ist nur eine Routineprüfung der Erreichbarkeit.",
+        ),
+        SupportedLocale::Fr => (
+            format!("Lascito — Vérification périodique pour {owner_name}"),
+            format!("Bonjour {guardian_name}"),
+            format!("{owner_name} vous a désigné comme personne de confiance dans Lascito. Merci de confirmer en un clic que cette adresse e-mail est toujours valide."),
+            "Confirmer que mon contact est actif",
+            "Ou ouvrez ce lien :",
+            "Aucune urgence : ceci est une simple vérification périodique.",
+        ),
+        SupportedLocale::Pt => (
+            format!("Lascito — Verificação periódica para {owner_name}"),
+            format!("Olá {guardian_name}"),
+            format!("{owner_name} indicou você como contato de confiança no Lascito. Confirme com um clique que este e-mail ainda é válido."),
+            "Confirmar que meu contato está ativo",
+            "Ou abra este link:",
+            "Não há emergência: trata-se apenas de uma verificação de rotina.",
+        ),
+        SupportedLocale::Ja => (
+            format!("Lascito — {owner_name}さんの定期連絡先確認"),
+            format!("{guardian_name}さん"),
+            format!("{owner_name}さんはあなたを Lascito の信頼できる連絡先に登録しています。この連絡先が現在も有効であることをワンクリックでご確認ください。"),
+            "連絡先が有効であることを確認する",
+            "またはこのリンクを開いてください：",
+            "緊急事態ではありません。定期的な疎通確認です。",
+        ),
+    };
+
+    let text = format!("{heading},\n\n{intro}\n\n{btn}:\n{confirm_link}\n");
+    let body_html = format!(
+        r#"<p style="margin:0 0 12px;">{intro}</p>{btn_html}<p style="margin:12px 0 0;font-size:13px;color:#525d6c;">{fallback}<br><a href="{url}" style="color:#225468;word-break:break-all;">{url}</a></p>"#,
+        intro = escape_html(&intro),
+        btn_html = render_button(confirm_link, btn, "#1b6847"),
+        fallback = escape_html(fallback),
+        url = escape_html(confirm_link),
+    );
+    let html = wrap_html_shell(loc.as_str(), &heading, &body_html, footer);
+    RenderedEmail {
+        subject,
+        text,
+        html,
+    }
+}
+
+pub fn guardian_confirm_telegram_message(
+    locale: &str,
+    guardian_name: &str,
+    owner_name: &str,
+    link: &str,
+) -> String {
+    match SupportedLocale::parse_or_default(locale) {
+        SupportedLocale::It => format!("Lascito — Ciao {guardian_name}, controllo periodico per {owner_name} (nessuna emergenza). Conferma che sei raggiungibile qui:\n{link}"),
+        SupportedLocale::En => format!("Lascito — Hello {guardian_name}, routine reachability check for {owner_name} (no emergency). Please confirm here:\n{link}"),
+        SupportedLocale::Es => format!("Lascito — Hola {guardian_name}, comprobación rutinaria para {owner_name} (sin emergencia). Confirma aquí:\n{link}"),
+        SupportedLocale::Zh => format!("Lascito — 你好 {guardian_name}，这是 {owner_name} 的常规联系确认（非紧急）。请点击确认：\n{link}"),
+        SupportedLocale::De => format!("Lascito — Hallo {guardian_name}, Routineprüfung für {owner_name} (kein Notfall). Bitte hier bestätigen:\n{link}"),
+        SupportedLocale::Fr => format!("Lascito — Bonjour {guardian_name}, vérification périodique pour {owner_name} (aucune urgence). Confirmez ici :\n{link}"),
+        SupportedLocale::Pt => format!("Lascito — Olá {guardian_name}, verificação de rotina para {owner_name} (sem emergência). Confirme aqui:\n{link}"),
+        SupportedLocale::Ja => format!("Lascito — {guardian_name}さん、{owner_name}さんの定期連絡先確認です（緊急ではありません）。こちらからご確認ください：\n{link}"),
+    }
+}
+
+pub fn guardian_unconfirmed_owner_alert(locale: &str, guardian_name: &str) -> (String, String) {
+    match SupportedLocale::parse_or_default(locale) {
+        SupportedLocale::It => (
+            "Lascito — Contatto fidato non confermato".to_string(),
+            format!("Il contatto fidato {guardian_name} non ha confermato il controllo periodico dopo 14 giorni. Verifica che email o Telegram siano ancora aggiornati."),
+        ),
+        SupportedLocale::En => (
+            "Lascito — Trusted contact unconfirmed".to_string(),
+            format!("Trusted contact {guardian_name} has not confirmed their periodic check after 14 days. Verify their email or Telegram is still up to date."),
+        ),
+        SupportedLocale::Es => (
+            "Lascito — Contacto de confianza sin confirmar".to_string(),
+            format!("El contacto de confianza {guardian_name} no ha confirmado tras 14 días. Revisa si sus datos siguen actualizados."),
+        ),
+        SupportedLocale::Zh => (
+            "Lascito — 信任联系人未确认".to_string(),
+            format!("信任联系人 {guardian_name} 已超过 14 天未确认定期检查，请核实其联系方式是否有效。"),
+        ),
+        SupportedLocale::De => (
+            "Lascito — Vertrauensperson unbestätigt".to_string(),
+            format!("Die Vertrauensperson {guardian_name} hat die regelmäßige Prüfung nach 14 Tagen nicht bestätigt."),
+        ),
+        SupportedLocale::Fr => (
+            "Lascito — Personne de confiance non confirmée".to_string(),
+            format!("La personne de confiance {guardian_name} n'a pas confirmé après 14 jours. Vérifiez ses coordonnées."),
+        ),
+        SupportedLocale::Pt => (
+            "Lascito — Contato de confiança não confirmado".to_string(),
+            format!("O contato de confiança {guardian_name} não confirmou após 14 dias. Verifique se os dados estão atualizados."),
+        ),
+        SupportedLocale::Ja => (
+            "Lascito — 信頼できる連絡先が未確認".to_string(),
+            format!("信頼できる連絡先 {guardian_name} さんから14日以上確認がありません。連絡先をご確認ください。"),
+        ),
+    }
+}
+
 pub fn guardian_telegram_message(
     locale: &str,
     guardian_name: &str,
@@ -1271,6 +1416,17 @@ mod tests {
             );
             assert!(!telegram_start_message(code, "ok").is_empty());
             assert!(!emergency_kit_readme(code, "Alex", "2026-12-28").is_empty());
+            let r6 = render_guardian_confirm_email(code, "Sam", "Alex", "https://v.example/g/t");
+            assert!(r6.html.contains(&lang_attr) && !r6.subject.is_empty() && !r6.text.is_empty());
+            assert!(!guardian_confirm_telegram_message(
+                code,
+                "Sam",
+                "Alex",
+                "https://v.example/g/t"
+            )
+            .is_empty());
+            let (ut, ub) = guardian_unconfirmed_owner_alert(code, "Sam");
+            assert!(!ut.is_empty() && !ub.is_empty());
         }
     }
 }

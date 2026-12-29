@@ -12,15 +12,18 @@ use crate::crypto::SecretKey;
 use crate::notify::channels::{dispatch_channels, NotificationPayload, NotifyEventKind};
 use crate::notify::templates::{
     checkin_button_label, guardian_owner_alert, guardian_telegram_message,
-    load_tier1_direct_email_content, locked_complete_message, render_grace_email,
-    render_guardian_email, render_recipient_email, render_reminder_email,
+    guardian_unconfirmed_owner_alert, load_tier1_direct_email_content, locked_complete_message,
+    render_grace_email, render_guardian_email, render_recipient_email, render_reminder_email,
 };
 use crate::notify::{
     check_smtp_health, drain_outbox, enqueue_email, load_telegram_config,
     poll_telegram_updates_once_with_base, send_telegram_message, send_telegram_to_chat,
     DeliveryTarget,
 };
-use crate::state_machine::{tick, Clock, SideEffect, SystemClock};
+use crate::state_machine::{
+    load_config, load_state, tick, Clock, SideEffect, SwitchLifecycleState, SystemClock,
+    SECS_PER_DAY,
+};
 
 /// Dedicated Telegram long-polling loop (`timeout=25s`, 35s HTTP client timeout)
 /// delivering near-instant `< 200ms` button/command responses independent of the 30s scheduler.
@@ -96,6 +99,7 @@ pub fn spawn_scheduler(
         let clock = SystemClock;
         let mut last_smtp_health: i64 = 0;
         let mut last_s3_snapshot: i64 = 0;
+        let mut last_guardian_ping: i64 = 0;
         let mut interval = tokio::time::interval(Duration::from_secs(config.scheduler_secs));
         info!(interval_secs = config.scheduler_secs, "scheduler started");
 
@@ -135,8 +139,101 @@ pub fn spawn_scheduler(
                 )
                 .await;
             }
+
+            if now - last_guardian_ping >= 86_400 {
+                last_guardian_ping = now;
+                if let Err(e) = run_guardian_periodic_pings(&pool, &config, &master_key, now).await
+                {
+                    error!(error = ?e, "periodic guardian ping check failed");
+                }
+            }
         }
     })
+}
+
+/// Daily opt-in reachability check for enabled guardians while switch is `ARMED`.
+/// Alerts the owner once per cycle if a guardian remains unconfirmed for 14+ days.
+pub async fn run_guardian_periodic_pings(
+    pool: &SqlitePool,
+    config: &Config,
+    master_key: &SecretKey,
+    now: i64,
+) -> anyhow::Result<usize> {
+    let cfg = load_config(pool).await?;
+    let snap = load_state(pool).await?;
+    if !cfg.guardian_ping_enabled || snap.state != SwitchLifecycleState::Armed {
+        return Ok(0);
+    }
+
+    let owner_locale: String = sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or_else(|| "it".to_string());
+    let interval_secs = cfg.guardian_ping_interval_days * SECS_PER_DAY;
+    let alert_after_secs = 14 * SECS_PER_DAY;
+
+    let rows = sqlx::query(
+        "SELECT id, name, last_ping_sent_at, last_confirmed_at, unconfirmed_alerted_at
+         FROM guardians WHERE enabled = 1",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut actions = 0usize;
+    for r in rows {
+        let gid: String = r.get("id");
+        let gname: String = r.get("name");
+        let last_ping: Option<i64> = r.get("last_ping_sent_at");
+        let last_conf: Option<i64> = r.get("last_confirmed_at");
+        let alerted_at: Option<i64> = r.get("unconfirmed_alerted_at");
+
+        let ping_due = match last_ping {
+            None => true,
+            Some(ts) => now - ts >= interval_secs,
+        };
+        if ping_due {
+            let _ = crate::api::guardians::send_guardian_confirm_ping(
+                pool,
+                master_key,
+                &config.public_url,
+                &gid,
+                now,
+            )
+            .await?;
+            actions += 1;
+            continue;
+        }
+
+        if let Some(sent_at) = last_ping {
+            let confirmed_since_ping = last_conf.map(|c| c >= sent_at).unwrap_or(false);
+            let already_alerted = alerted_at.map(|a| a >= sent_at).unwrap_or(false);
+            if !confirmed_since_ping && !already_alerted && now - sent_at >= alert_after_secs {
+                let (title, message) = guardian_unconfirmed_owner_alert(&owner_locale, &gname);
+                let _ = send_telegram_message(pool, master_key, &message, false, None).await;
+                let _ = dispatch_channels(
+                    pool,
+                    master_key,
+                    &NotificationPayload {
+                        event: NotifyEventKind::GuardianAlert,
+                        severity: "warning",
+                        title,
+                        message,
+                        checkin_url: None,
+                        checkin_label: None,
+                        timestamp: now,
+                    },
+                )
+                .await;
+                sqlx::query("UPDATE guardians SET unconfirmed_alerted_at = ? WHERE id = ?")
+                    .bind(now)
+                    .bind(&gid)
+                    .execute(pool)
+                    .await?;
+                actions += 1;
+            }
+        }
+    }
+    Ok(actions)
 }
 
 pub async fn handle_side_effect(

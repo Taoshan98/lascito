@@ -771,12 +771,16 @@ pub async fn poll_telegram_updates_once_with_base(
                     if let Ok(snap) = crate::state_machine::load_state(pool).await {
                         let last_s = snap.last_active_checkin_at.map(format_utc_short);
                         let next_s = snap.next_transition_at.map(format_utc_short);
+                        let snz_s = snap
+                            .snoozed_until
+                            .filter(|&u| u > now)
+                            .map(format_utc_short);
                         let reply = templates::telegram_status_message(
                             &owner_locale,
                             snap.state.as_str(),
                             last_s.as_deref(),
                             next_s.as_deref(),
-                            None,
+                            snz_s.as_deref(),
                         );
                         let _ = telegram_post_json(
                             client,
@@ -793,12 +797,16 @@ pub async fn poll_telegram_updates_once_with_base(
                     let summary = if let Ok(snap) = crate::state_machine::load_state(pool).await {
                         let last_s = snap.last_active_checkin_at.map(format_utc_short);
                         let next_s = snap.next_transition_at.map(format_utc_short);
+                        let snz_s = snap
+                            .snoozed_until
+                            .filter(|&u| u > now)
+                            .map(format_utc_short);
                         templates::telegram_status_message(
                             &owner_locale,
                             snap.state.as_str(),
                             last_s.as_deref(),
                             next_s.as_deref(),
-                            None,
+                            snz_s.as_deref(),
                         )
                     } else {
                         String::new()

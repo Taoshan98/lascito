@@ -42,6 +42,23 @@ pub async fn status(State(state): State<AppState>, jar: CookieJar) -> AppResult<
         None => None,
     };
 
+    let passkey_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM owner_passkeys")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+    let oidc_row = sqlx::query("SELECT enabled, provider_name FROM oidc_config WHERE id = 1")
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    let (oidc_enabled, oidc_provider_name) = match oidc_row {
+        Some(r) => (
+            r.get::<i64, _>("enabled") != 0,
+            r.get::<String, _>("provider_name"),
+        ),
+        None => (false, String::new()),
+    };
+
     let locale: String = owner.get("locale");
     if let Some(s) = sess {
         let username: String = owner.get("username");
@@ -59,6 +76,9 @@ pub async fn status(State(state): State<AppState>, jar: CookieJar) -> AppResult<
             "initialized": true,
             "authenticated": true,
             "csrf_token": s.csrf_token,
+            "passkeys_enabled": passkey_count > 0,
+            "oidc_enabled": oidc_enabled,
+            "oidc_provider_name": oidc_provider_name,
             "owner": {
                 "username": username,
                 "email": email,
@@ -76,6 +96,9 @@ pub async fn status(State(state): State<AppState>, jar: CookieJar) -> AppResult<
             "initialized": true,
             "authenticated": false,
             "totp_required": totp_enabled != 0,
+            "passkeys_enabled": passkey_count > 0,
+            "oidc_enabled": oidc_enabled,
+            "oidc_provider_name": oidc_provider_name,
             "switch_state": snap.state.as_str(),
             "locale": locale,
         })))

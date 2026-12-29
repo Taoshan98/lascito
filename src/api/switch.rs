@@ -12,7 +12,8 @@ use crate::api::{
 use crate::crypto::sha256_hex;
 use crate::error::{AppError, AppResult};
 use crate::state_machine::{
-    append_audit, arm_switch, disarm_switch, load_config, load_state, record_active_checkin,
+    append_audit, arm_switch, cancel_snooze, disarm_switch, load_config, load_state,
+    record_active_checkin, snooze_switch,
 };
 
 pub async fn get_switch(State(state): State<AppState>, jar: CookieJar) -> AppResult<Json<Value>> {
@@ -76,6 +77,8 @@ pub struct UpdateSwitchConfigReq {
     pub guardian_pause_days: i64,
     pub guardian_max_pauses: i64,
     pub max_passive_ext_days: i64,
+    pub guardian_ping_enabled: Option<bool>,
+    pub guardian_ping_interval_days: Option<i64>,
 }
 
 pub async fn update_config(
@@ -87,6 +90,14 @@ pub async fn update_config(
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
     require_not_locked(&state).await?;
 
+    let existing = load_config(&state.pool).await?;
+    let ping_enabled = req
+        .guardian_ping_enabled
+        .unwrap_or(existing.guardian_ping_enabled);
+    let ping_interval = req
+        .guardian_ping_interval_days
+        .unwrap_or(existing.guardian_ping_interval_days);
+
     if req.check_in_interval_days < 1
         || req.reminder_count < 0
         || req.reminder_interval_days < 1
@@ -95,6 +106,7 @@ pub async fn update_config(
         || !matches!(req.guardian_pause_days, 15 | 30)
         || req.guardian_max_pauses < 1
         || req.max_passive_ext_days < 0
+        || !(30..=730).contains(&ping_interval)
     {
         return Err(AppError::bad_request("invalid switch timing configuration"));
     }
@@ -104,7 +116,8 @@ pub async fn update_config(
         "UPDATE switch_config
          SET check_in_interval_days = ?, reminder_count = ?, reminder_interval_days = ?,
              grace_days = ?, guardian_wait_days = ?, guardian_pause_days = ?,
-             guardian_max_pauses = ?, max_passive_ext_days = ?, updated_at = ?
+             guardian_max_pauses = ?, max_passive_ext_days = ?,
+             guardian_ping_enabled = ?, guardian_ping_interval_days = ?, updated_at = ?
          WHERE id = 1",
     )
     .bind(req.check_in_interval_days)
@@ -115,6 +128,8 @@ pub async fn update_config(
     .bind(req.guardian_pause_days)
     .bind(req.guardian_max_pauses)
     .bind(req.max_passive_ext_days)
+    .bind(if ping_enabled { 1 } else { 0 })
+    .bind(ping_interval)
     .bind(now)
     .execute(&state.pool)
     .await?;
@@ -146,6 +161,45 @@ pub async fn disarm(
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
     require_not_locked(&state).await?;
     let snap = disarm_switch(&state.pool, now_utc(), "owner")
+        .await
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "state": snap })))
+}
+
+#[derive(Deserialize)]
+pub struct SnoozeReq {
+    pub days: i64,
+    pub reason: Option<String>,
+}
+
+pub async fn snooze(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Json(req): Json<SnoozeReq>,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    require_not_locked(&state).await?;
+    let snap = snooze_switch(
+        &state.pool,
+        now_utc(),
+        req.days,
+        req.reason.as_deref(),
+        "owner",
+    )
+    .await
+    .map_err(|e| AppError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "state": snap })))
+}
+
+pub async fn snooze_cancel(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
+    let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    require_not_locked(&state).await?;
+    let snap = cancel_snooze(&state.pool, now_utc(), "owner")
         .await
         .map_err(|e| AppError::bad_request(e.to_string()))?;
     Ok(Json(json!({ "ok": true, "state": snap })))

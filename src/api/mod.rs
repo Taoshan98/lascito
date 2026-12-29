@@ -1,7 +1,10 @@
 pub mod auth;
 pub mod guardians;
 pub mod heartbeats;
+pub mod metrics;
 pub mod notifications;
+pub mod oidc;
+pub mod passkeys;
 pub mod portal;
 pub mod recipients;
 pub mod simulation;
@@ -38,6 +41,8 @@ pub(crate) struct FrontendAssets;
 pub type PendingTotp = Arc<Mutex<Option<(String, Vec<String>)>>>;
 /// Maps `sha256_hex(login_challenge_token) -> (expires_at, failed_attempts, username)`.
 pub type PendingLoginChallenges = Arc<Mutex<HashMap<String, (i64, u32, String)>>>;
+pub type PendingPasskeyReg = Arc<Mutex<HashMap<String, (i64, passkey_auth::RegistrationState)>>>;
+pub type PendingPasskeyAuth = Arc<Mutex<HashMap<String, (i64, passkey_auth::AuthenticationState)>>>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -50,6 +55,10 @@ pub struct AppState {
     pub pending_totp: PendingTotp,
     /// Temporary single-use Step-1 -> Step-2 TOTP login challenge tokens (TTL 5m, max 5 attempts).
     pub pending_login_challenges: PendingLoginChallenges,
+    /// Temporary WebAuthn registration ceremony states (TTL 5m).
+    pub pending_passkey_reg: PendingPasskeyReg,
+    /// Temporary WebAuthn authentication ceremony states (TTL 5m).
+    pub pending_passkey_auth: PendingPasskeyAuth,
 }
 
 impl AppState {
@@ -63,6 +72,8 @@ impl AppState {
             rate_limiter: Arc::new(RateLimiter::new()),
             pending_totp: Arc::new(Mutex::new(None)),
             pending_login_challenges: Arc::new(Mutex::new(HashMap::new())),
+            pending_passkey_reg: Arc::new(Mutex::new(HashMap::new())),
+            pending_passkey_auth: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -137,11 +148,38 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/change-password", post(auth::change_password))
         .route("/auth/profile", put(auth::update_profile))
         .route("/auth/emergency-unlock", post(auth::emergency_unlock))
+        // Passkeys / WebAuthn
+        .route("/auth/passkeys", get(passkeys::list))
+        .route(
+            "/auth/passkeys/register/start",
+            post(passkeys::register_start),
+        )
+        .route(
+            "/auth/passkeys/register/finish",
+            post(passkeys::register_finish),
+        )
+        .route(
+            "/auth/passkeys/{id}",
+            put(passkeys::rename).delete(passkeys::remove),
+        )
+        .route("/auth/passkeys/login/start", post(passkeys::login_start))
+        .route("/auth/passkeys/login/finish", post(passkeys::login_finish))
+        // OIDC / SSO
+        .route(
+            "/auth/oidc/config",
+            get(oidc::get_config).put(oidc::put_config),
+        )
+        .route("/auth/oidc/test", post(oidc::test_discovery))
+        .route("/auth/oidc/unlink", post(oidc::unlink))
+        .route("/auth/oidc/start", get(oidc::start))
+        .route("/auth/oidc/callback", get(oidc::callback))
         // Switch & Audit
         .route("/switch", get(switch::get_switch))
         .route("/switch/config", put(switch::update_config))
         .route("/switch/arm", post(switch::arm))
         .route("/switch/disarm", post(switch::disarm))
+        .route("/switch/snooze", post(switch::snooze))
+        .route("/switch/snooze/cancel", post(switch::snooze_cancel))
         .route("/switch/checkin", post(switch::admin_checkin))
         .route(
             "/checkin/{token}",
@@ -199,8 +237,13 @@ pub fn build_router(state: AppState) -> Router {
             "/guardians/{id}",
             put(guardians::update).delete(guardians::remove),
         )
+        .route("/guardians/{id}/ping", post(guardians::ping_manual))
         .route("/guardian/{token}", get(guardians::inspect_token))
         .route("/guardian/{token}/pause", post(guardians::pause_by_token))
+        .route(
+            "/guardian/{token}/confirm",
+            post(guardians::confirm_by_token),
+        )
         // Recipient Portal
         .route("/portal/{token}", get(portal::get_portal))
         .route("/portal/{token}/unlock", post(portal::unlock_portal))
@@ -255,6 +298,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics::metrics))
         .nest("/api/v1", api)
         .fallback(static_or_spa)
         .layer(middleware::from_fn(security_headers))

@@ -18,6 +18,22 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("restore") {
+        let mode = lascito::restore::parse_restore_args(&args[1..])?;
+        match mode {
+            lascito::restore::RestoreMode::Local(local) => {
+                lascito::restore::restore_from_local_snapshot(&local).await?;
+                info!(out_db = ?local.out_db, "restored local SQLite snapshot cleanly");
+            }
+            lascito::restore::RestoreMode::S3(s3) => {
+                let blobs = lascito::restore::restore_from_s3(&s3).await?;
+                info!(data_dir = ?s3.data_dir, blobs_restored = blobs, "restored database and blobs from S3 mirror");
+            }
+        }
+        return Ok(());
+    }
+
     let config = Config::from_env()?;
     config.ensure_dirs()?;
 

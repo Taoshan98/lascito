@@ -2860,3 +2860,1271 @@ async fn ntfy_utf8_title_and_sanitized_actions_headers() {
         "view, Check in, https://vault.example/checkin/tok123"
     );
 }
+
+#[tokio::test]
+async fn migration_0001_to_0003_preserves_data_and_zero_fk_errors() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+    use std::str::FromStr;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("vault.db");
+    let url = format!("sqlite://{}", db_path.to_string_lossy());
+    let opts = SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    let legacy_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+
+    let mig1 = include_str!("../migrations/0001_init.sql");
+    sqlx::raw_sql(mig1).execute(&legacy_pool).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+            version BIGINT PRIMARY KEY,
+            description TEXT NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            success BOOLEAN NOT NULL,
+            checksum BLOB NOT NULL,
+            execution_time BIGINT NOT NULL
+        )",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    let checksum = {
+        use sha2::{Digest, Sha384};
+        Sha384::digest(mig1.as_bytes()).to_vec()
+    };
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (1, 'init', 1, ?, 1)",
+    )
+    .bind(checksum)
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO owner_account (id, username, password_hash, email, simulation_email, totp_enabled, locale, created_at, updated_at)
+         VALUES (1, 'owner1', 'hash', 'owner@example.com', 'sim@example.com', 0, 'it', 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO guardians (id, name, email, locale, enabled, created_at, updated_at)
+         VALUES ('g-1', 'Guard One', 'g1@example.com', 'en', 1, 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO recipients (id, name, email, locale, security_tier, delivery_mode, delivery_delay_days, key_envelope_json, status, created_at, updated_at)
+         VALUES ('r-1', 'Rec One', 'r1@example.com', 'it', 'silent_link', 'portal', 0, '{}', 'active', 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO blobs (id, storage_backend, storage_key, content_type, plaintext_size, encrypted_size, sha256_cipher, is_client_encrypted, created_at)
+         VALUES ('b-1', 'local_fs', 'sk-1', 'text/plain', 5, 54, 'abc', 0, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO envelope_items (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
+         VALUES ('i-1', 'r-1', 'managed_media', 0, 't', 'p', 'b-1', 0, 0, 100, 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO delivery_tokens (id, token_hash, purpose, recipient_id, created_at)
+         VALUES ('dt-1', 'hash-r1', 'portal_live', 'r-1', 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO delivery_tokens (id, token_hash, purpose, guardian_id, created_at)
+         VALUES ('dt-2', 'hash-g1', 'guardian_live', 'g-1', 100)",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    legacy_pool.close().await;
+
+    let migrated = open_and_migrate(&db_path).await.unwrap();
+
+    // Zero FK violations
+    let fk_errors = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&migrated)
+        .await
+        .unwrap();
+    assert!(fk_errors.is_empty());
+
+    // All seeded records intact
+    for (sql, expected, label) in [
+        ("SELECT COUNT(*) FROM owner_account", 1i64, "owner_account"),
+        ("SELECT COUNT(*) FROM guardians", 1, "guardians"),
+        ("SELECT COUNT(*) FROM recipients", 1, "recipients"),
+        ("SELECT COUNT(*) FROM blobs", 1, "blobs"),
+        ("SELECT COUNT(*) FROM envelope_items", 1, "envelope_items"),
+        ("SELECT COUNT(*) FROM delivery_tokens", 2, "delivery_tokens"),
+        ("SELECT COUNT(*) FROM oidc_config", 1, "oidc_config"),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(&migrated).await.unwrap();
+        assert_eq!(count, expected, "row count mismatch for {label}");
+    }
+
+    // New delivery_tokens CHECK allows 'guardian_confirm'
+    sqlx::query(
+        "INSERT INTO delivery_tokens (id, token_hash, purpose, guardian_id, created_at)
+         VALUES ('dt-3', 'hash-g1-confirm', 'guardian_confirm', 'g-1', 200)",
+    )
+    .execute(&migrated)
+    .await
+    .unwrap();
+
+    // New columns exist on switch_state, switch_config, guardians
+    let sw = sqlx::query("SELECT snoozed_until, snooze_reason FROM switch_state WHERE id = 1")
+        .fetch_one(&migrated)
+        .await
+        .unwrap();
+    assert!(sw.get::<Option<i64>, _>("snoozed_until").is_none());
+    let cfg = sqlx::query(
+        "SELECT guardian_ping_enabled, guardian_ping_interval_days FROM switch_config WHERE id = 1",
+    )
+    .fetch_one(&migrated)
+    .await
+    .unwrap();
+    assert_eq!(cfg.get::<i64, _>("guardian_ping_enabled"), 0);
+    assert_eq!(cfg.get::<i64, _>("guardian_ping_interval_days"), 180);
+    let g = sqlx::query(
+        "SELECT last_ping_sent_at, last_confirmed_at, unconfirmed_alerted_at FROM guardians WHERE id = 'g-1'",
+    )
+    .fetch_one(&migrated)
+    .await
+    .unwrap();
+    assert!(g.get::<Option<i64>, _>("last_confirmed_at").is_none());
+    let passkeys: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM owner_passkeys")
+        .fetch_one(&migrated)
+        .await
+        .unwrap();
+    assert_eq!(passkeys, 0);
+}
+
+#[tokio::test]
+async fn cli_restore_from_local_snapshot_and_mock_s3() {
+    use axum::extract::{Path as AxPath, Query, State as AxState};
+    use axum::response::IntoResponse;
+    use axum::routing::any;
+    use lascito::restore::{
+        parse_restore_args, restore_from_local_snapshot, restore_from_s3, LocalRestoreArgs,
+        RestoreMode, S3RestoreArgs,
+    };
+    use lascito::storage::s3::{create_and_upload_db_snapshot, S3BlobStore, S3Settings};
+    use lascito::storage::BlobStore;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct MockS3 {
+        objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    }
+
+    let store_state = MockS3::default();
+    let mock = axum::Router::new()
+        .route(
+            "/{bucket}",
+            any(
+                |AxState(st): AxState<MockS3>,
+                 AxPath(_bucket): AxPath<String>,
+                 Query(q): Query<HashMap<String, String>>| async move {
+                    let prefix = q.get("prefix").cloned().unwrap_or_default();
+                    let objs = st.objects.lock().unwrap();
+                    let mut xml =
+                        String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+                    for k in objs.keys() {
+                        if k.starts_with(&prefix) {
+                            xml.push_str(&format!("<Contents><Key>{k}</Key></Contents>"));
+                        }
+                    }
+                    xml.push_str("</ListBucketResult>");
+                    (StatusCode::OK, xml).into_response()
+                },
+            ),
+        )
+        .route(
+            "/{bucket}/{*key}",
+            any(
+                |AxState(st): AxState<MockS3>,
+                 method: Method,
+                 AxPath((_bucket, key)): AxPath<(String, String)>,
+                 body: axum::body::Bytes| async move {
+                    match method {
+                        Method::PUT => {
+                            st.objects.lock().unwrap().insert(key, body.to_vec());
+                            (StatusCode::OK, "").into_response()
+                        }
+                        Method::GET => {
+                            if let Some(bytes) = st.objects.lock().unwrap().get(&key).cloned() {
+                                (StatusCode::OK, bytes).into_response()
+                            } else {
+                                (StatusCode::NOT_FOUND, "").into_response()
+                            }
+                        }
+                        _ => (StatusCode::METHOD_NOT_ALLOWED, "").into_response(),
+                    }
+                },
+            ),
+        )
+        .with_state(store_state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint = format!("http://{addr}");
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    // Seed live app with recipient + encrypted media blob
+    let (src_dir, app, state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+    let (_, _, rec_val) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/recipients",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "name": "Alice",
+            "email": "alice@example.com",
+            "security_tier": "silent_link"
+        })),
+    )
+    .await;
+    let rec_id = rec_val["id"].as_str().unwrap().to_string();
+    let media_data: Vec<u8> = (0..80_000usize).map(|i| (i * 11) as u8).collect();
+    let boundary = "RestoreBoundary";
+    let mp_body = build_multipart_body(
+        boundary,
+        "doc.bin",
+        "application/octet-stream",
+        &media_data,
+        "Doc",
+    );
+    let mp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/recipients/{rec_id}/media"))
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mp_resp.status(), StatusCode::OK);
+
+    let storage_key: String = sqlx::query_scalar("SELECT storage_key FROM blobs LIMIT 1")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let local_blob_path = state.config.blobs_dir.join(&storage_key);
+    let orig_blob_bytes = std::fs::read(&local_blob_path).unwrap();
+
+    let s3_cfg = S3Settings {
+        enabled: true,
+        endpoint: endpoint.clone(),
+        region: "eu-central-1".into(),
+        bucket: "restore-bucket".into(),
+        prefix: "vault".into(),
+        force_path_style: true,
+        access_key: Some("AK".into()),
+        secret_key: Some("SK".into()),
+        sync_blobs: true,
+        sync_db_snapshots: true,
+        last_sync_at: None,
+        last_error: None,
+    };
+    let s3 = S3BlobStore::from_settings(&s3_cfg).unwrap();
+    s3.put_raw_file(&s3_cfg.blob_object_key(&storage_key), &local_blob_path)
+        .await
+        .unwrap();
+    let snap_key = create_and_upload_db_snapshot(
+        &state.pool,
+        &state.master_key,
+        &state.config.data_dir,
+        &s3_cfg,
+        &s3,
+    )
+    .await
+    .unwrap();
+    let snap_bytes = s3.get_raw_bytes(&snap_key).await.unwrap();
+
+    // Test CLI argument parser
+    let parsed = parse_restore_args(&[
+        "--master-key".into(),
+        "/k".into(),
+        "--snapshot-file".into(),
+        "/s.lsct".into(),
+        "--out-db".into(),
+        "/v.db".into(),
+        "--force".into(),
+    ])
+    .unwrap();
+    assert!(matches!(parsed, RestoreMode::Local(a) if a.force));
+
+    // Local snapshot restore: refuse overwrite without --force, succeed with --force
+    let local_dir = tempfile::tempdir().unwrap();
+    let snap_file = local_dir.path().join("snap.lsct");
+    std::fs::write(&snap_file, &snap_bytes).unwrap();
+    let out_db = local_dir.path().join("vault.db");
+    std::fs::write(&out_db, b"existing").unwrap();
+    assert!(restore_from_local_snapshot(&LocalRestoreArgs {
+        master_key: state.config.master_key_file.clone(),
+        snapshot_file: snap_file.clone(),
+        out_db: out_db.clone(),
+        force: false,
+    })
+    .await
+    .is_err());
+    restore_from_local_snapshot(&LocalRestoreArgs {
+        master_key: state.config.master_key_file.clone(),
+        snapshot_file: snap_file,
+        out_db: out_db.clone(),
+        force: true,
+    })
+    .await
+    .unwrap();
+    let restored_pool = open_and_migrate(&out_db).await.unwrap();
+    let rec_name: String = sqlx::query_scalar("SELECT name FROM recipients LIMIT 1")
+        .fetch_one(&restored_pool)
+        .await
+        .unwrap();
+    assert_eq!(rec_name, "Alice");
+    restored_pool.close().await;
+
+    // Full S3 restore into empty directory
+    let restore_dir = tempfile::tempdir().unwrap();
+    let count = restore_from_s3(&S3RestoreArgs {
+        master_key: state.config.master_key_file.clone(),
+        data_dir: restore_dir.path().to_path_buf(),
+        endpoint,
+        region: "eu-central-1".into(),
+        bucket: "restore-bucket".into(),
+        prefix: "vault".into(),
+        path_style: true,
+        access_key: "AK".into(),
+        secret_key: "SK".into(),
+        snapshot: None,
+        force: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    let restored_blob = std::fs::read(restore_dir.path().join("blobs").join(&storage_key)).unwrap();
+    assert_eq!(restored_blob, orig_blob_bytes);
+    drop(src_dir);
+}
+
+#[tokio::test]
+async fn vacation_snooze_tick_hold_and_cancel() {
+    use lascito::state_machine::{
+        arm_switch, disarm_switch, emergency_unlock, load_state, tick, SECS_PER_DAY,
+    };
+
+    let (_dir, app, state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // Configure 10-day check-in interval
+    let (st, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/switch/config",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "check_in_interval_days": 10,
+            "reminder_count": 2,
+            "reminder_interval_days": 2,
+            "grace_days": 3,
+            "guardian_wait_days": 4,
+            "guardian_pause_days": 15,
+            "guardian_max_pauses": 2,
+            "max_passive_ext_days": 20
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/switch/arm",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _, snoozed) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/switch/snooze",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "days": 15, "reason": "Vacation in Japan" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let until = snoozed["state"]["snoozed_until"].as_i64().unwrap();
+    assert_eq!(snoozed["state"]["snooze_reason"], "Vacation in Japan");
+
+    // Tick inside snooze window -> holds ARMED with zero side effects
+    let fx_during = tick(&state.pool, until - 60).await.unwrap();
+    assert!(fx_during.is_empty());
+    assert_eq!(
+        load_state(&state.pool).await.unwrap().state.as_str(),
+        "ARMED"
+    );
+
+    // Tick after snooze expires -> clears snooze and triggers Reminder 1
+    let fx_after = tick(&state.pool, until + 60).await.unwrap();
+    assert!(matches!(
+        fx_after[0],
+        SideEffect::SendReminder {
+            reminder_number: 1,
+            ..
+        }
+    ));
+    assert!(load_state(&state.pool)
+        .await
+        .unwrap()
+        .snoozed_until
+        .is_none());
+
+    // Snooze from REMINDER_N brings back to ARMED; cancel clears snooze
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/switch/snooze",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "days": 7 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, cancelled) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/switch/snooze/cancel",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(cancelled["state"]["snoozed_until"].is_null());
+
+    // arm_switch, disarm_switch, emergency_unlock clear snooze columns
+    let now = 1_800_000_000i64;
+    sqlx::query("UPDATE switch_state SET snoozed_until = ?, snooze_reason = 'trip' WHERE id = 1")
+        .bind(now + 10 * SECS_PER_DAY)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    arm_switch(&state.pool, now, "owner").await.unwrap();
+    assert!(load_state(&state.pool)
+        .await
+        .unwrap()
+        .snoozed_until
+        .is_none());
+
+    sqlx::query("UPDATE switch_state SET snoozed_until = ?, snooze_reason = 'trip' WHERE id = 1")
+        .bind(now + 10 * SECS_PER_DAY)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    disarm_switch(&state.pool, now, "owner").await.unwrap();
+    assert!(load_state(&state.pool)
+        .await
+        .unwrap()
+        .snoozed_until
+        .is_none());
+
+    sqlx::query("UPDATE switch_state SET state = 'DELIVERED_LOCKED', snoozed_until = ?, snooze_reason = 'trip' WHERE id = 1")
+        .bind(now + 10 * SECS_PER_DAY)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    emergency_unlock(&state.pool, now, "owner").await.unwrap();
+    let unlocked = load_state(&state.pool).await.unwrap();
+    assert!(unlocked.snoozed_until.is_none());
+    assert!(unlocked.snooze_reason.is_none());
+}
+
+#[tokio::test]
+async fn guardian_periodic_confirm_ping_and_unconfirmed_alert() {
+    use lascito::scheduler::run_guardian_periodic_pings;
+    use lascito::state_machine::{arm_switch, SECS_PER_DAY};
+
+    let (_dir, app, state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/switch/config",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "check_in_interval_days": 30,
+            "reminder_count": 3,
+            "reminder_interval_days": 3,
+            "grace_days": 7,
+            "guardian_wait_days": 7,
+            "guardian_pause_days": 30,
+            "guardian_max_pauses": 2,
+            "max_passive_ext_days": 60,
+            "guardian_ping_enabled": true,
+            "guardian_ping_interval_days": 90
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, _, g1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/guardians",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "name": "Elena", "email": "elena@example.com", "locale": "en" })),
+    )
+    .await;
+    let g1_id = g1["id"].as_str().unwrap().to_string();
+
+    let now = chrono::Utc::now().timestamp();
+    arm_switch(&state.pool, now, "owner").await.unwrap();
+
+    // First daily run sends confirm ping to Elena
+    let count = run_guardian_periodic_pings(&state.pool, &state.config, &state.master_key, now)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    let body_text: String =
+        sqlx::query_scalar("SELECT body_text FROM email_outbox ORDER BY id DESC LIMIT 1")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    let tok = body_text
+        .split("/g/")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Inspect token -> mode: "confirm", already_confirmed: false
+    let (st, _, info) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/guardian/{tok}"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(info["mode"], "confirm");
+    assert_eq!(info["already_confirmed"], false);
+    assert_eq!(info["locale"], "en");
+
+    // Confirm contact
+    let (st, _, res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/guardian/{tok}/confirm"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res["ok"], true);
+
+    let (_, _, info2) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/guardian/{tok}"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(info2["already_confirmed"], true);
+
+    // Add second guardian g2 and ping manually
+    let (_, _, g2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/guardians",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "name": "Marco", "email": "marco@example.com", "locale": "it" })),
+    )
+    .await;
+    let g2_id = g2["id"].as_str().unwrap().to_string();
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/guardians/{g2_id}/ping"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let g2_sent: i64 = sqlx::query_scalar("SELECT last_ping_sent_at FROM guardians WHERE id = ?")
+        .bind(&g2_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+
+    // After 15 days unconfirmed -> owner alert fires ONCE for g2
+    let alerted = run_guardian_periodic_pings(
+        &state.pool,
+        &state.config,
+        &state.master_key,
+        g2_sent + 15 * SECS_PER_DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!(alerted, 1);
+    let g2_alert_ts: Option<i64> =
+        sqlx::query_scalar("SELECT unconfirmed_alerted_at FROM guardians WHERE id = ?")
+            .bind(&g2_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert!(g2_alert_ts.is_some());
+
+    // Calling again next day does NOT re-alert
+    let alerted_again = run_guardian_periodic_pings(
+        &state.pool,
+        &state.config,
+        &state.master_key,
+        g2_sent + 16 * SECS_PER_DAY,
+    )
+    .await
+    .unwrap();
+    assert_eq!(alerted_again, 0);
+
+    // g1 has last_confirmed_at set
+    let g1_conf: Option<i64> =
+        sqlx::query_scalar("SELECT last_confirmed_at FROM guardians WHERE id = ?")
+            .bind(&g1_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert!(g1_conf.is_some());
+}
+
+#[tokio::test]
+async fn oidc_discovery_jwt_verification_and_single_owner_pinning() {
+    use axum::extract::State as AxState;
+    use axum::routing::{get, post};
+    use axum::Json;
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+    use std::sync::Mutex;
+
+    // Deterministic P-256 test keypair (fixture only — never a real secret)
+    let sk = SigningKey::from_slice(&[0x42u8; 32]).unwrap();
+    let vk = sk.verifying_key();
+    let pt = vk.to_sec1_point(false);
+    let x_b64 = b64url_encode(pt.x().unwrap());
+    let y_b64 = b64url_encode(pt.y().unwrap());
+    let jwks_json = json!({
+        "keys": [{
+            "kty": "EC",
+            "crv": "P-256",
+            "alg": "ES256",
+            "use": "sig",
+            "kid": "test-es256-1",
+            "x": x_b64,
+            "y": y_b64
+        }]
+    });
+
+    fn sign_es256_jwt(sk: &SigningKey, claims: &Value) -> String {
+        let hdr = json!({ "alg": "ES256", "typ": "JWT", "kid": "test-es256-1" });
+        let h_b64 = b64url_encode(hdr.to_string().as_bytes());
+        let p_b64 = b64url_encode(claims.to_string().as_bytes());
+        let signing_input = format!("{h_b64}.{p_b64}");
+        let sig: Signature = sk.sign(signing_input.as_bytes());
+        let s_b64 = b64url_encode(&sig.to_bytes());
+        format!("{signing_input}.{s_b64}")
+    }
+
+    #[derive(Clone)]
+    struct MockIdp {
+        issuer: String,
+        next_token: Arc<Mutex<String>>,
+        jwks: Value,
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let issuer = format!("http://{addr}");
+    let idp_state = MockIdp {
+        issuer: issuer.clone(),
+        next_token: Arc::new(Mutex::new(String::new())),
+        jwks: jwks_json,
+    };
+    let mock = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(|AxState(idp): AxState<MockIdp>| async move {
+                Json(json!({
+                    "issuer": idp.issuer,
+                    "authorization_endpoint": format!("{}/authorize", idp.issuer),
+                    "token_endpoint": format!("{}/token", idp.issuer),
+                    "jwks_uri": format!("{}/jwks", idp.issuer)
+                }))
+            }),
+        )
+        .route(
+            "/jwks",
+            get(|AxState(idp): AxState<MockIdp>| async move { Json(idp.jwks) }),
+        )
+        .route(
+            "/token",
+            post(|AxState(idp): AxState<MockIdp>| async move {
+                let tok = idp.next_token.lock().unwrap().clone();
+                Json(json!({ "access_token": "at", "id_token": tok }))
+            }),
+        )
+        .with_state(idp_state.clone());
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let (_dir, app, _state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // Pre-save discovery test works while disabled
+    let (st, _, test_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/oidc/test",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "issuer_url": issuer })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(test_res["keys_count"], 1);
+
+    // Save enabled OIDC config
+    let (st, _, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/v1/auth/oidc/config",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "enabled": true,
+            "provider_name": "TestIDP",
+            "issuer_url": issuer,
+            "client_id": "lascito-client",
+            "client_secret": "s3cr3t",
+            "allow_email_match": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // /auth/status exposes provider name & enabled without leaking secret
+    let (_, _, status_json) =
+        send_json(&app, Method::GET, "/api/v1/auth/status", None, None, None).await;
+    assert_eq!(status_json["oidc_enabled"], true);
+    assert_eq!(status_json["oidc_provider_name"], "TestIDP");
+
+    // Helper: run /start and extract (state, nonce, flow_cookie)
+    let start_flow = || async {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/auth/oidc/start")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let parsed = url::Url::parse(&loc).unwrap();
+        let state_val = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .to_string();
+        let nonce_val = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "nonce")
+            .unwrap()
+            .1
+            .to_string();
+        let flow_cookie = extract_cookie(resp.headers());
+        (state_val, nonce_val, flow_cookie)
+    };
+
+    let exp = (chrono::Utc::now().timestamp() + 600) as usize;
+
+    // 1. First login matches owner@example.com (email_verified=true) -> pins (iss, sub-owner)
+    let (st1, nonce1, fc1) = start_flow().await;
+    *idp_state.next_token.lock().unwrap() = sign_es256_jwt(
+        &sk,
+        &json!({
+            "iss": issuer,
+            "sub": "sub-owner",
+            "aud": "lascito-client",
+            "exp": exp,
+            "nonce": nonce1,
+            "email": "owner@example.com",
+            "email_verified": true
+        }),
+    );
+    let cb1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/auth/oidc/callback?code=c1&state={st1}"))
+                .header(header::COOKIE, &fc1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cb1.status(), StatusCode::SEE_OTHER);
+    assert_eq!(cb1.headers().get(header::LOCATION).unwrap(), "/");
+
+    let (_, _, cfg_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/oidc/config",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(cfg_after["linked_subject"], "sub-owner");
+    assert_eq!(cfg_after["has_client_secret"], true);
+
+    // 2. Different sub (even with owner email!) MUST be denied -> zero auto-registration
+    let (st2, nonce2, fc2) = start_flow().await;
+    *idp_state.next_token.lock().unwrap() = sign_es256_jwt(
+        &sk,
+        &json!({
+            "iss": issuer,
+            "sub": "sub-attacker",
+            "aud": "lascito-client",
+            "exp": exp,
+            "nonce": nonce2,
+            "email": "owner@example.com",
+            "email_verified": true
+        }),
+    );
+    let cb2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/auth/oidc/callback?code=c2&state={st2}"))
+                .header(header::COOKIE, &fc2)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cb2.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        cb2.headers().get(header::LOCATION).unwrap(),
+        "/?oidc_error=unauthorized"
+    );
+
+    // 3. Unlink works
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/oidc/unlink",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, _, cfg_unlinked) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/oidc/config",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert!(cfg_unlinked["linked_subject"].is_null());
+}
+
+#[tokio::test]
+async fn passkeys_webauthn_registration_auth_and_crud() {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+    use sha2::{Digest, Sha256};
+
+    fn cbor_uint(major: u8, val: u64, out: &mut Vec<u8>) {
+        let m = major << 5;
+        if val < 24 {
+            out.push(m | val as u8);
+        } else if val <= 0xFF {
+            out.push(m | 24);
+            out.push(val as u8);
+        } else if val <= 0xFFFF {
+            out.push(m | 25);
+            out.extend_from_slice(&(val as u16).to_be_bytes());
+        } else {
+            out.push(m | 26);
+            out.extend_from_slice(&(val as u32).to_be_bytes());
+        }
+    }
+    fn cbor_nint(val: i64, out: &mut Vec<u8>) {
+        cbor_uint(1, (-1 - val) as u64, out);
+    }
+    fn cbor_bytes(b: &[u8], out: &mut Vec<u8>) {
+        cbor_uint(2, b.len() as u64, out);
+        out.extend_from_slice(b);
+    }
+    fn cbor_text(s: &str, out: &mut Vec<u8>) {
+        cbor_uint(3, s.len() as u64, out);
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    let (_dir, app, _state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // Initially no passkeys registered
+    let (_, _, st0) = send_json(&app, Method::GET, "/api/v1/auth/status", None, None, None).await;
+    assert_eq!(st0["passkeys_enabled"], false);
+
+    // Begin registration
+    let (st, _, reg_start) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/passkeys/register/start",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let challenge_id = reg_start["challenge_id"].as_str().unwrap().to_string();
+    let challenge_b64 = reg_start["publicKey"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Synthesize real P-256 ES256 credential with "none" attestation
+    let sk = SigningKey::from_slice(&[0x55u8; 32]).unwrap();
+    let vk = sk.verifying_key();
+    let pt = vk.to_sec1_point(false);
+    let mut cose = Vec::new();
+    cbor_uint(5, 5, &mut cose); // map(5)
+    cbor_uint(0, 1, &mut cose);
+    cbor_uint(0, 2, &mut cose); // kty: EC2
+    cbor_uint(0, 3, &mut cose);
+    cbor_nint(-7, &mut cose); // alg: ES256
+    cbor_nint(-1, &mut cose);
+    cbor_uint(0, 1, &mut cose); // crv: P-256
+    cbor_nint(-2, &mut cose);
+    cbor_bytes(pt.x().unwrap(), &mut cose);
+    cbor_nint(-3, &mut cose);
+    cbor_bytes(pt.y().unwrap(), &mut cose);
+
+    let rp_hash = Sha256::digest(b"localhost");
+    let cred_id = b"test-passkey-cred-01";
+    let mut auth_data = Vec::new();
+    auth_data.extend_from_slice(&rp_hash);
+    auth_data.push(0x45); // UP | UV | AT
+    auth_data.extend_from_slice(&1u32.to_be_bytes());
+    auth_data.extend_from_slice(&[0u8; 16]); // AAGUID
+    auth_data.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
+    auth_data.extend_from_slice(cred_id);
+    auth_data.extend_from_slice(&cose);
+
+    let mut att_obj = Vec::new();
+    cbor_uint(5, 3, &mut att_obj); // map(3)
+    cbor_text("fmt", &mut att_obj);
+    cbor_text("none", &mut att_obj);
+    cbor_text("attStmt", &mut att_obj);
+    cbor_uint(5, 0, &mut att_obj);
+    cbor_text("authData", &mut att_obj);
+    cbor_bytes(&auth_data, &mut att_obj);
+
+    let reg_client_data = json!({
+        "type": "webauthn.create",
+        "challenge": challenge_b64,
+        "origin": "http://localhost:8080"
+    })
+    .to_string();
+
+    let cred_id_b64 = b64url_encode(cred_id);
+    let (st, _, reg_done) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/passkeys/register/finish",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "challenge_id": challenge_id,
+            "name": "Test Key",
+            "credential": {
+                "id": cred_id_b64,
+                "response": {
+                    "attestationObject": b64url_encode(&att_obj),
+                    "clientDataJSON": b64url_encode(reg_client_data.as_bytes()),
+                    "transports": ["internal"]
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pk_id = reg_done["id"].as_str().unwrap().to_string();
+
+    // /auth/status now reports passkeys_enabled: true
+    let (_, _, st1) = send_json(&app, Method::GET, "/api/v1/auth/status", None, None, None).await;
+    assert_eq!(st1["passkeys_enabled"], true);
+
+    // Unknown credential during login finish returns 404 (for Signal API cleanup)
+    let (st, _, auth_start_unknown) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/passkeys/login/start",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st_404, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/passkeys/login/finish",
+        None,
+        None,
+        Some(json!({
+            "challenge_id": auth_start_unknown["challenge_id"],
+            "credential": {
+                "id": b64url_encode(b"missing-cred-id-999"),
+                "response": {
+                    "authenticatorData": b64url_encode(&[0u8; 37]),
+                    "signature": b64url_encode(&[0u8; 64]),
+                    "clientDataJSON": b64url_encode(b"{}")
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_404, StatusCode::NOT_FOUND);
+
+    // Real passkey assertion login succeeds and sets session cookie
+    let (st, _, auth_start) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/passkeys/login/start",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let auth_chal_id = auth_start["challenge_id"].as_str().unwrap().to_string();
+    let auth_chal_b64 = auth_start["publicKey"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let auth_client_data = json!({
+        "type": "webauthn.get",
+        "challenge": auth_chal_b64,
+        "origin": "http://localhost:8080"
+    })
+    .to_string();
+    let mut assert_auth_data = Vec::new();
+    assert_auth_data.extend_from_slice(&rp_hash);
+    assert_auth_data.push(0x05); // UP | UV
+    assert_auth_data.extend_from_slice(&2u32.to_be_bytes());
+    let cd_hash = Sha256::digest(auth_client_data.as_bytes());
+    let mut signed = Vec::new();
+    signed.extend_from_slice(&assert_auth_data);
+    signed.extend_from_slice(&cd_hash);
+    let sig: Signature = sk.sign(&signed);
+
+    let (st, hdrs, login_ok) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/passkeys/login/finish",
+        None,
+        None,
+        Some(json!({
+            "challenge_id": auth_chal_id,
+            "credential": {
+                "id": cred_id_b64,
+                "response": {
+                    "authenticatorData": b64url_encode(&assert_auth_data),
+                    "signature": b64url_encode(sig.to_der().as_bytes()),
+                    "clientDataJSON": b64url_encode(auth_client_data.as_bytes()),
+                    "userHandle": reg_start["publicKey"]["user"]["id"]
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "login_finish failed: {login_ok}");
+    assert_eq!(login_ok["ok"], true);
+    assert!(hdrs.get(header::SET_COOKIE).is_some());
+
+    // Rename & Delete CRUD
+    let (st, _, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/auth/passkeys/{pk_id}"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "name": "Renamed Key" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, _, list_json) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/auth/passkeys",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(list_json["credentials"][0]["name"], "Renamed Key");
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/auth/passkeys/{pk_id}"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, _, st2) = send_json(&app, Method::GET, "/api/v1/auth/status", None, None, None).await;
+    assert_eq!(st2["passkeys_enabled"], false);
+}
+
+#[tokio::test]
+async fn prometheus_metrics_auth_and_gauges() {
+    // 1. Disabled (404) when LASCITO_METRICS_TOKEN is unset
+    let (_dir, app_off, _state) = build_test_app().await;
+    let resp_off = app_off
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_off.status(), StatusCode::NOT_FOUND);
+
+    // 2. Enabled: 401 without/wrong Bearer, 200 with all 9 gauges when valid
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::for_tests(dir.path());
+    cfg.metrics_token = Some("prom-secret-token".into());
+    cfg.ensure_dirs().unwrap();
+    let mk = Arc::new(load_or_create_master_key(&cfg.master_key_file).unwrap());
+    let pool = open_and_migrate(&cfg.db_path).await.unwrap();
+    let state = AppState::new(pool, cfg, mk);
+    state.store.ensure_root().unwrap();
+    let app = build_router(state);
+
+    let resp_401 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer wrong")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_401.status(), StatusCode::UNAUTHORIZED);
+
+    let resp_200 = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer prom-secret-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_200.status(), StatusCode::OK);
+    let body = String::from_utf8(
+        resp_200
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    for metric in [
+        "lascito_switch_state{state=\"DRAFT\"} 1",
+        "lascito_days_until_transition",
+        "lascito_last_checkin_timestamp_seconds",
+        "lascito_recipients_total",
+        "lascito_guardians_total",
+        "lascito_smtp_healthy",
+        "lascito_s3_last_sync_timestamp_seconds",
+        "lascito_outbox_pending_total",
+        "lascito_snoozed 0",
+    ] {
+        assert!(
+            body.contains(metric),
+            "missing metric '{metric}' in:\n{body}"
+        );
+    }
+}

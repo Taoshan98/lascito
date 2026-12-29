@@ -633,6 +633,53 @@ impl BlobStore for S3BlobStore {
     }
 }
 
+impl S3BlobStore {
+    /// Streams an S3 object directly to `dest` in constant RAM, computing SHA-256 on the fly
+    /// and atomically renaming into place once complete. Returns `(bytes_written, sha256_hex)`.
+    pub async fn get_object_to_file(&self, key: &str, dest: &Path) -> Result<(u64, String)> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut resp = self
+            .signed_request(Method::GET, key, &[], Vec::new(), &[])
+            .await?;
+        if !resp.status().is_success() {
+            bail!("S3 GET failed with HTTP {}", resp.status());
+        }
+
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+        }
+        let tmp_dest = dest.with_file_name(format!(".dl-{}.tmp", Uuid::new_v4()));
+        let res: Result<(u64, String)> = async {
+            let mut file = File::create(&tmp_dest).await?;
+            let mut hasher = Sha256::new();
+            let mut total: u64 = 0;
+            while let Some(chunk) = resp.chunk().await? {
+                hasher.update(&chunk);
+                file.write_all(&chunk).await?;
+                total += chunk.len() as u64;
+            }
+            file.flush().await?;
+            file.sync_all().await?;
+            Ok((total, hex::encode(hasher.finalize())))
+        }
+        .await;
+
+        match res {
+            Ok(summary) => {
+                tokio::fs::rename(&tmp_dest, dest).await?;
+                Ok(summary)
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&tmp_dest).await;
+                Err(e)
+            }
+        }
+    }
+}
+
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let mut mac = HmacSha256::new_from_slice(key).context("invalid HMAC key")?;
     mac.update(data);

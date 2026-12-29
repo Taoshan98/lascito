@@ -20,6 +20,9 @@ pub struct Config {
     pub scheduler_secs: u64,
     pub smtp_health_secs: u64,
     pub max_upload_bytes: usize,
+    pub webauthn_rp_id: String,
+    pub webauthn_rp_origin: String,
+    pub metrics_token: Option<String>,
 }
 
 impl Config {
@@ -54,6 +57,22 @@ impl Config {
             .unwrap_or(2048)
             .saturating_mul(1024 * 1024);
 
+        let (derived_rp_id, derived_rp_origin) = derive_webauthn_rp(&public_url);
+        let webauthn_rp_id = env::var("LASCITO_WEBAUTHN_RP_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(derived_rp_id);
+        let webauthn_rp_origin = env::var("LASCITO_WEBAUTHN_RP_ORIGIN")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(derived_rp_origin);
+        let metrics_token = env::var("LASCITO_METRICS_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         let blobs_dir = data_dir.join("blobs");
         let db_path = data_dir.join("vault.db");
 
@@ -68,6 +87,9 @@ impl Config {
             scheduler_secs,
             smtp_health_secs,
             max_upload_bytes,
+            webauthn_rp_id,
+            webauthn_rp_origin,
+            metrics_token,
         })
     }
 
@@ -83,6 +105,9 @@ impl Config {
             scheduler_secs: 60,
             smtp_health_secs: 86_400,
             max_upload_bytes: 64 * 1024 * 1024,
+            webauthn_rp_id: "localhost".to_string(),
+            webauthn_rp_origin: "http://localhost:8080".to_string(),
+            metrics_token: None,
         }
     }
 
@@ -96,6 +121,16 @@ impl Config {
             }
         }
         Ok(())
+    }
+}
+
+fn derive_webauthn_rp(public_url: &str) -> (String, String) {
+    if let Ok(parsed) = url::Url::parse(public_url) {
+        let host = parsed.host_str().unwrap_or("localhost").to_string();
+        let origin = parsed.origin().ascii_serialization();
+        (host, origin)
+    } else {
+        ("localhost".to_string(), "http://localhost:8080".to_string())
     }
 }
 

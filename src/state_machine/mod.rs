@@ -106,6 +106,8 @@ pub struct SwitchConfig {
     pub guardian_pause_days: i64,
     pub guardian_max_pauses: i64,
     pub max_passive_ext_days: i64,
+    pub guardian_ping_enabled: bool,
+    pub guardian_ping_interval_days: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +120,8 @@ pub struct SwitchSnapshot {
     pub guardian_pause_count: i64,
     pub delivering_started_at: Option<i64>,
     pub locked_at: Option<i64>,
+    pub snoozed_until: Option<i64>,
+    pub snooze_reason: Option<String>,
     pub updated_at: i64,
 }
 
@@ -163,7 +167,8 @@ pub enum HeartbeatOutcome {
 pub async fn load_config(pool: &SqlitePool) -> Result<SwitchConfig> {
     let row = sqlx::query(
         "SELECT check_in_interval_days, reminder_count, reminder_interval_days, grace_days,
-                guardian_wait_days, guardian_pause_days, guardian_max_pauses, max_passive_ext_days
+                guardian_wait_days, guardian_pause_days, guardian_max_pauses, max_passive_ext_days,
+                guardian_ping_enabled, guardian_ping_interval_days
          FROM switch_config WHERE id = 1",
     )
     .fetch_one(pool)
@@ -178,13 +183,16 @@ pub async fn load_config(pool: &SqlitePool) -> Result<SwitchConfig> {
         guardian_pause_days: row.get("guardian_pause_days"),
         guardian_max_pauses: row.get("guardian_max_pauses"),
         max_passive_ext_days: row.get("max_passive_ext_days"),
+        guardian_ping_enabled: row.get::<i64, _>("guardian_ping_enabled") != 0,
+        guardian_ping_interval_days: row.get("guardian_ping_interval_days"),
     })
 }
 
 pub async fn load_state(pool: &SqlitePool) -> Result<SwitchSnapshot> {
     let row = sqlx::query(
         "SELECT state, last_active_checkin_at, last_passive_hb_at, next_transition_at,
-                reminder_sent_count, guardian_pause_count, delivering_started_at, locked_at, updated_at
+                reminder_sent_count, guardian_pause_count, delivering_started_at, locked_at,
+                snoozed_until, snooze_reason, updated_at
          FROM switch_state WHERE id = 1",
     )
     .fetch_one(pool)
@@ -200,6 +208,8 @@ pub async fn load_state(pool: &SqlitePool) -> Result<SwitchSnapshot> {
         guardian_pause_count: row.get("guardian_pause_count"),
         delivering_started_at: row.get("delivering_started_at"),
         locked_at: row.get("locked_at"),
+        snoozed_until: row.get("snoozed_until"),
+        snooze_reason: row.get("snooze_reason"),
         updated_at: row.get("updated_at"),
     })
 }
@@ -242,6 +252,8 @@ pub async fn arm_switch(pool: &SqlitePool, now: i64, actor: &str) -> Result<Swit
              reminder_sent_count = 0,
              guardian_pause_count = 0,
              delivering_started_at = NULL,
+             snoozed_until = NULL,
+             snooze_reason = NULL,
              updated_at = ?
          WHERE id = 1",
     )
@@ -266,6 +278,8 @@ pub async fn disarm_switch(pool: &SqlitePool, now: i64, actor: &str) -> Result<S
              reminder_sent_count = 0,
              guardian_pause_count = 0,
              delivering_started_at = NULL,
+             snoozed_until = NULL,
+             snooze_reason = NULL,
              updated_at = ?
          WHERE id = 1",
     )
@@ -312,6 +326,8 @@ pub async fn record_active_checkin(
              reminder_sent_count = 0,
              guardian_pause_count = 0,
              delivering_started_at = NULL,
+             snoozed_until = NULL,
+             snooze_reason = NULL,
              updated_at = ?
          WHERE id = 1",
     )
@@ -469,6 +485,8 @@ pub async fn emergency_unlock(pool: &SqlitePool, now: i64, actor: &str) -> Resul
              guardian_pause_count = 0,
              delivering_started_at = NULL,
              locked_at = NULL,
+             snoozed_until = NULL,
+             snooze_reason = NULL,
              updated_at = ?
          WHERE id = 1",
     )
@@ -479,7 +497,7 @@ pub async fn emergency_unlock(pool: &SqlitePool, now: i64, actor: &str) -> Resul
     load_state(pool).await
 }
 
-async fn mint_delivery_token(
+pub async fn mint_delivery_token(
     pool: &SqlitePool,
     purpose: &str,
     recipient_id: Option<&str>,
@@ -508,6 +526,78 @@ async fn mint_delivery_token(
     Ok(raw)
 }
 
+/// Enables Vacation Mode (snooze) when the switch is `ARMED` or `REMINDER_N`.
+/// Extends `next_transition_at` to at least `now + days * 86400` and resets back to `ARMED`.
+pub async fn snooze_switch(
+    pool: &SqlitePool,
+    now: i64,
+    days: i64,
+    reason: Option<&str>,
+    actor: &str,
+) -> Result<SwitchSnapshot> {
+    if !(1..=60).contains(&days) {
+        bail!("vacation snooze days must be between 1 and 60");
+    }
+    let cur = load_state(pool).await?;
+    if !matches!(
+        cur.state,
+        SwitchLifecycleState::Armed | SwitchLifecycleState::ReminderN
+    ) {
+        bail!("vacation mode is only available when switch is ARMED or REMINDER_N");
+    }
+    let until = now + days * SECS_PER_DAY;
+    let next_due = cur.next_transition_at.unwrap_or(until).max(until);
+    let clean_reason = reason
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect::<String>());
+
+    sqlx::query(
+        "UPDATE switch_state
+         SET state = 'ARMED',
+             reminder_sent_count = 0,
+             snoozed_until = ?,
+             snooze_reason = ?,
+             next_transition_at = ?,
+             updated_at = ?
+         WHERE id = 1",
+    )
+    .bind(until)
+    .bind(&clean_reason)
+    .bind(next_due)
+    .bind(now)
+    .execute(pool)
+    .await?;
+
+    append_audit(
+        pool,
+        "switch",
+        "snoozed",
+        actor,
+        Some(serde_json::json!({ "days": days, "snoozed_until": until })),
+        now,
+    )
+    .await?;
+    load_state(pool).await
+}
+
+/// Cancels Vacation Mode early and records an active owner check-in.
+pub async fn cancel_snooze(pool: &SqlitePool, now: i64, actor: &str) -> Result<SwitchSnapshot> {
+    let cur = load_state(pool).await?;
+    if cur.state.is_locked() {
+        bail!("switch is DELIVERED_LOCKED");
+    }
+    sqlx::query(
+        "UPDATE switch_state SET snoozed_until = NULL, snooze_reason = NULL, updated_at = ? WHERE id = 1",
+    )
+    .bind(now)
+    .execute(pool)
+    .await?;
+    let _ = record_active_checkin(pool, now, actor).await?;
+    append_audit(pool, "switch", "snooze_cancelled", actor, None, now).await?;
+    load_state(pool).await
+}
+
 /// Evaluates and executes any due state transitions at UTC timestamp `now`.
 pub async fn tick(pool: &SqlitePool, now: i64) -> Result<Vec<SideEffect>> {
     let cfg = load_config(pool).await?;
@@ -518,6 +608,17 @@ pub async fn tick(pool: &SqlitePool, now: i64) -> Result<Vec<SideEffect>> {
         SwitchLifecycleState::Draft | SwitchLifecycleState::DeliveredLocked => return Ok(effects),
 
         SwitchLifecycleState::Armed => {
+            if let Some(until) = cur.snoozed_until {
+                if now < until {
+                    return Ok(effects);
+                }
+                sqlx::query(
+                    "UPDATE switch_state SET snoozed_until = NULL, snooze_reason = NULL, updated_at = ? WHERE id = 1",
+                )
+                .bind(now)
+                .execute(pool)
+                .await?;
+            }
             if let Some(due) = cur.next_transition_at {
                 if now >= due {
                     if cfg.reminder_count > 0 {

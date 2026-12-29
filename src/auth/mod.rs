@@ -1,4 +1,6 @@
-//! Authentication, 2FA TOTP, Recovery Codes, Sessions, CSRF, and Rate Limiting.
+//! Authentication, 2FA TOTP, OIDC/SSO, Recovery Codes, Sessions, CSRF, and Rate Limiting.
+
+pub mod oidc;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
