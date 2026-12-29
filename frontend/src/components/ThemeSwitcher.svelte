@@ -4,8 +4,19 @@
   import { t, type Locale } from '../lib/i18n';
   import { applyTheme, getStoredTheme, subscribeThemeSync, type ThemePreference } from '../lib/theme';
 
-  let { locale, compact = false }: { locale: Locale; compact?: boolean } = $props();
+  let {
+    locale,
+    compact = false,
+    iconOnly = false,
+  }: {
+    locale: Locale;
+    compact?: boolean;
+    iconOnly?: boolean;
+  } = $props();
+
   let pref = $state<ThemePreference>(getStoredTheme());
+  let hideLabels = $derived(compact || iconOnly);
+  let iconSize = $derived(iconOnly ? 17 : compact ? 15 : 16);
 
   onMount(() => {
     return subscribeThemeSync((next) => {
@@ -32,8 +43,8 @@
     title={t(locale, 'themeSystem')}
     onclick={() => select('system')}
   >
-    <Monitor size={compact ? 14 : 15} strokeWidth={1.9} aria-hidden="true" />
-    {#if !compact}<span>{t(locale, 'themeSystem')}</span>{/if}
+    <Monitor size={iconSize} strokeWidth={1.9} class="shrink-0" aria-hidden="true" />
+    {#if !hideLabels}<span>{t(locale, 'themeSystem')}</span>{/if}
   </button>
   <button
     type="button"
@@ -43,8 +54,8 @@
     title={t(locale, 'themeLight')}
     onclick={() => select('light')}
   >
-    <Sun size={compact ? 14 : 15} strokeWidth={1.9} aria-hidden="true" />
-    {#if !compact}<span>{t(locale, 'themeLight')}</span>{/if}
+    <Sun size={iconSize} strokeWidth={1.9} class="shrink-0" aria-hidden="true" />
+    {#if !hideLabels}<span>{t(locale, 'themeLight')}</span>{/if}
   </button>
   <button
     type="button"
@@ -54,7 +65,7 @@
     title={t(locale, 'themeDark')}
     onclick={() => select('dark')}
   >
-    <Moon size={compact ? 14 : 15} strokeWidth={1.9} aria-hidden="true" />
-    {#if !compact}<span>{t(locale, 'themeDark')}</span>{/if}
+    <Moon size={iconSize} strokeWidth={1.9} class="shrink-0" aria-hidden="true" />
+    {#if !hideLabels}<span>{t(locale, 'themeDark')}</span>{/if}
   </button>
 </div>

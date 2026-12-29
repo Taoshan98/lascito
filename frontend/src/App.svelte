@@ -256,7 +256,7 @@
 
       <div class="sidebar-footer space-y-3">
         {#if !sidebarCollapsed}
-          <ThemeSwitcher {locale} />
+          <ThemeSwitcher {locale} iconOnly />
         {/if}
         <div class="sidebar-profile">
           <button

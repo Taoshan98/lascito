@@ -1383,10 +1383,20 @@
 <!-- Edit Recipient Dialog -->
 <dialog bind:this={editRecDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="edit-rec-title">
   <div class="dialog-header">
-    <h1 id="edit-rec-title" class="text-lg sm:text-xl font-bold">{t(locale, 'editRecipient')}</h1>
+    <div class="flex items-center gap-3 min-w-0">
+      {#if rec}
+        <span class="avatar w-10 h-10 text-sm shrink-0" aria-hidden="true">{initials(rec.name)}</span>
+      {/if}
+      <div class="min-w-0">
+        <h1 id="edit-rec-title" class="text-lg font-semibold leading-tight truncate">{t(locale, 'editRecipient')}</h1>
+        {#if rec}
+          <p class="text-xs truncate mt-0.5" style="color: var(--ink-muted)">{rec.email}</p>
+        {/if}
+      </div>
+    </div>
     <button
       type="button"
-      class="btn btn-ghost btn-icon"
+      class="btn btn-ghost btn-icon shrink-0"
       aria-label={t(locale, 'close')}
       onclick={() => closeDialog(editRecDialog)}
     >
@@ -1395,9 +1405,10 @@
   </div>
 
   <form class="dialog-form" onsubmit={saveRecipientDetails}>
-    <div class="dialog-body">
-      <div class="grid gap-5 lg:grid-cols-2 items-start">
-        <div class="space-y-4">
+    <div class="dialog-body p-0">
+      <div class="divide-y" style="border-color: var(--border)">
+        <!-- Section 1: Identity & envelope -->
+        <div class="p-5 sm:px-6 space-y-4">
           <div class="grid gap-4 sm:grid-cols-2">
             <div>
               <label for="er-name" class="field-label">{t(locale, 'recipientName')}</label>
@@ -1407,9 +1418,6 @@
               <label for="er-email" class="field-label">{t(locale, 'recipientEmail')}</label>
               <input id="er-email" type="email" autocorrect="off" autocapitalize="none" required bind:value={editEmail} />
             </div>
-          </div>
-
-          <div class="grid gap-4 sm:grid-cols-2">
             <div>
               <label for="er-locale" class="field-label">{t(locale, 'envelopeLanguage')}</label>
               <select id="er-locale" bind:value={editLocale}>
@@ -1421,23 +1429,14 @@
             <div>
               <label for="er-delay" class="field-label">{t(locale, 'deliveryDelay')}</label>
               <input id="er-delay" type="number" min="0" max="365" bind:value={editDelay} />
+              <span class="field-hint">{t(locale, 'deliveryDelayHint')}</span>
             </div>
           </div>
-
-          {#if rec && (rec.active_portal_tokens ?? 0) > 0}
-            <div class="card-muted flex flex-wrap items-center justify-between gap-3">
-              <span class="text-xs font-medium" style="color: var(--ink-muted)">
-                {t(locale, 'activeLinksCount')}: <strong class="tabular-nums" style="color: var(--ink)">{rec.active_portal_tokens}</strong>
-              </span>
-              <button type="button" class="btn btn-danger-soft btn-sm" onclick={revokePortalLinks}>
-                {t(locale, 'revokeLinks')}
-              </button>
-            </div>
-          {/if}
         </div>
 
-        <div class="space-y-4">
-          {#if rec?.security_tier === 'silent_link'}
+        <!-- Section 2: Delivery & optional PIN (Tier 1 only) -->
+        {#if rec?.security_tier === 'silent_link'}
+          <div class="p-5 sm:px-6 grid gap-5 sm:grid-cols-2 items-start">
             <div>
               <label for="er-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
               <select id="er-mode" bind:value={editDeliveryMode}>
@@ -1447,39 +1446,51 @@
               <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
             </div>
 
-            <div class="card-muted space-y-3">
+            <div class="space-y-2.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-sm font-semibold">{t(locale, 'softPin')}</span>
-                <span class="pill {rec.has_pin ? 'pill-safe' : 'pill-neutral'}">
-                  {rec.has_pin ? t(locale, 'pinActive') : t(locale, 'pinNotSet')}
+                <label for="er-pin" class="field-label mb-0">{t(locale, 'softPin')}</label>
+                <span class="inline-flex items-center gap-1.5 text-xs" style="color: {rec.has_pin ? 'var(--safe)' : 'var(--ink-muted)'}">
+                  <span class="status-dot {rec.has_pin ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+                  <span>{rec.has_pin ? t(locale, 'pinActive') : t(locale, 'pinNotSet')}</span>
                 </span>
               </div>
               {#if !removePinFlag}
-                <div>
-                  <label for="er-pin" class="visually-hidden">{t(locale, 'changePin')}</label>
-                  <input id="er-pin" type="text" inputmode="numeric" placeholder={t(locale, 'changePin')} bind:value={editPin} />
-                </div>
+                <input id="er-pin" type="text" inputmode="numeric" placeholder={t(locale, 'changePin')} bind:value={editPin} />
               {/if}
               {#if rec.has_pin}
                 <ToggleSwitch bind:checked={removePinFlag} label={t(locale, 'removePin')} />
               {/if}
             </div>
-          {/if}
+          </div>
+        {/if}
 
-          {#if canEditIntro}
-            <div>
-              <label for="er-intro" class="field-label">{t(locale, 'introMessage')}</label>
-              <textarea id="er-intro" rows="3" bind:value={editIntro}></textarea>
-              <span class="field-hint">{t(locale, 'introMessageHint')}</span>
-            </div>
-          {/if}
-        </div>
+        <!-- Section 3: Intro message -->
+        {#if canEditIntro}
+          <div class="p-5 sm:px-6">
+            <label for="er-intro" class="field-label">{t(locale, 'introMessage')}</label>
+            <textarea id="er-intro" rows="3" bind:value={editIntro}></textarea>
+            <span class="field-hint">{t(locale, 'introMessageHint')}</span>
+          </div>
+        {/if}
+
+        <!-- Section 4: Active portal links -->
+        {#if rec && (rec.active_portal_tokens ?? 0) > 0}
+          <div class="p-5 sm:px-6 flex flex-wrap items-center justify-between gap-3">
+            <span class="text-sm" style="color: var(--ink-muted)">
+              {t(locale, 'activeLinksCount')}:
+              <strong class="tabular-nums ml-1" style="color: var(--ink)">{rec.active_portal_tokens}</strong>
+            </span>
+            <button type="button" class="btn btn-danger-soft btn-sm" onclick={revokePortalLinks}>
+              {t(locale, 'revokeLinks')}
+            </button>
+          </div>
+        {/if}
       </div>
     </div>
 
     <div class="dialog-footer">
-      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(editRecDialog)}>{t(locale, 'cancel')}</button>
-      <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
+      <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={() => closeDialog(editRecDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={busy}>
         {busy ? t(locale, 'saving') : t(locale, 'save')}
       </button>
     </div>
