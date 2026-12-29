@@ -15,7 +15,7 @@
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, getCsrfToken } from '../lib/api';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { t, type Locale } from '../lib/i18n';
+  import { t, type DictKey, type Locale } from '../lib/i18n';
   import { toast } from '../lib/toast';
   import { detectPasskeyCapabilities } from '../lib/webauthn';
   import ActivityTab from './settings/ActivityTab.svelte';
@@ -193,17 +193,30 @@
     }
   }
 
-  function handleTabKeydown(e: KeyboardEvent, index: number) {
+  const orderedTabIds: TabId[] = [
+    'timing',
+    'guardians',
+    'profile',
+    'notifications',
+    'storage',
+    'security',
+    'activity',
+  ];
+
+  function handleTabKeydown(e: KeyboardEvent, id: TabId) {
+    const idx = orderedTabIds.indexOf(id);
+    if (idx < 0) return;
     let target = -1;
-    if (e.key === 'ArrowRight') target = (index + 1) % TAB_IDS.length;
-    else if (e.key === 'ArrowLeft') target = (index - 1 + TAB_IDS.length) % TAB_IDS.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') target = (idx + 1) % orderedTabIds.length;
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft')
+      target = (idx - 1 + orderedTabIds.length) % orderedTabIds.length;
     else if (e.key === 'Home') target = 0;
-    else if (e.key === 'End') target = TAB_IDS.length - 1;
+    else if (e.key === 'End') target = orderedTabIds.length - 1;
     if (target >= 0) {
       e.preventDefault();
-      const id = TAB_IDS[target];
-      selectTab(id);
-      document.getElementById(`settings-tab-${id}`)?.focus();
+      const next = orderedTabIds[target];
+      selectTab(next);
+      document.getElementById(`settings-tab-${next}`)?.focus();
     }
   }
 
@@ -268,105 +281,136 @@
     }
   }
 
-  let tabs = $derived([
-    { id: 'timing' as TabId, label: t(locale, 'tabTiming'), icon: Clock },
-    { id: 'notifications' as TabId, label: t(locale, 'tabNotifications'), icon: Bell },
-    { id: 'guardians' as TabId, label: t(locale, 'tabGuardians'), icon: UserCheck },
-    { id: 'storage' as TabId, label: t(locale, 'tabStorage'), icon: HardDrive },
-    { id: 'security' as TabId, label: t(locale, 'tabSecurity'), icon: ShieldCheck },
-    { id: 'profile' as TabId, label: t(locale, 'tabProfile'), icon: User },
-    { id: 'activity' as TabId, label: t(locale, 'tabActivity'), icon: Activity },
+  let navGroups = $derived<
+    Array<{
+      labelKey: DictKey;
+      items: Array<{ id: TabId; label: string; icon: typeof Clock }>;
+    }>
+  >([
+    {
+      labelKey: 'settingsGroupGeneral',
+      items: [
+        { id: 'timing', label: t(locale, 'tabTiming'), icon: Clock },
+        { id: 'guardians', label: t(locale, 'tabGuardians'), icon: UserCheck },
+        { id: 'profile', label: t(locale, 'tabProfile'), icon: User },
+      ],
+    },
+    {
+      labelKey: 'settingsGroupChannels',
+      items: [
+        { id: 'notifications', label: t(locale, 'tabNotifications'), icon: Bell },
+        { id: 'storage', label: t(locale, 'tabStorage'), icon: HardDrive },
+      ],
+    },
+    {
+      labelKey: 'settingsGroupAccount',
+      items: [
+        { id: 'security', label: t(locale, 'tabSecurity'), icon: ShieldCheck },
+        { id: 'activity', label: t(locale, 'tabActivity'), icon: Activity },
+      ],
+    },
   ]);
 </script>
 
-<div class="max-w-3xl mx-auto space-y-6">
+<div class="space-y-6">
   <div class="page-header">
     <h1 class="page-title">{t(locale, 'settingsTitle')}</h1>
-  </div>
-
-  <div role="tablist" aria-label={t(locale, 'settingsTitle')} class="tablist">
-    {#each tabs as tab, idx}
-      {const Icon = $derived(tab.icon)}
-      <button
-        type="button"
-        role="tab"
-        id="settings-tab-{tab.id}"
-        class="tab-btn"
-        aria-selected={activeTab === tab.id}
-        tabindex={activeTab === tab.id ? 0 : -1}
-        onclick={() => selectTab(tab.id)}
-        onkeydown={(e) => handleTabKeydown(e, idx)}
-      >
-        <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
-        <span>{tab.label}</span>
-      </button>
-    {/each}
   </div>
 
   {#if error}
     <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
   {/if}
 
-  {#if activeTab === 'timing'}
-    <TimingTab
-      {locale}
-      bind:switchCfg
-      guardianCount={guardians.length}
-      onSaved={loadAll}
-      onError={(m) => (error = m)}
-    />
-  {:else if activeTab === 'notifications'}
-    <NotificationsTab
-      {locale}
-      bind:smtp
-      bind:tg
-      {channels}
-      {healthLog}
-      onReload={loadAll}
-      onError={(m) => (error = m)}
-    />
-  {:else if activeTab === 'guardians'}
-    <GuardiansTab
-      {locale}
-      bind:switchCfg
-      {guardians}
-      onReload={loadAll}
-      onError={(m) => (error = m)}
-    />
-  {:else if activeTab === 'storage'}
-    <StorageTab
-      {locale}
-      bind:s3
-      onReload={loadAll}
-      onError={(m) => (error = m)}
-      onOpenKit={openKitModal}
-    />
-  {:else if activeTab === 'security'}
-    <SecurityTab
-      {locale}
-      {owner}
-      {passkeysSupported}
-      {passkeyRpId}
-      {passkeyUserId}
-      {passkeys}
-      bind:oidcCfg
-      {onAuthChange}
-      onReload={loadAll}
-      onError={(m) => (error = m)}
-    />
-  {:else if activeTab === 'profile'}
-    <ProfileTab
-      {locale}
-      {owner}
-      {onLocaleChange}
-      {onAuthChange}
-      onSaved={loadAll}
-      onSelectTab={selectTab}
-      onOpenKit={openKitModal}
-    />
-  {:else if activeTab === 'activity'}
-    <ActivityTab {locale} {audit} />
-  {/if}
+  <div class="settings-shell">
+    <!-- Secondary inner sidebar (desktop) / horizontal strip (mobile & tablet) -->
+    <div role="tablist" aria-label={t(locale, 'settingsTitle')} class="settings-nav">
+      {#each navGroups as group}
+        <div class="settings-nav-group">
+          <span class="settings-nav-label">{t(locale, group.labelKey)}</span>
+          {#each group.items as tab}
+            {const Icon = $derived(tab.icon)}
+            <button
+              type="button"
+              role="tab"
+              id="settings-tab-{tab.id}"
+              class="settings-nav-item"
+              aria-selected={activeTab === tab.id}
+              tabindex={activeTab === tab.id ? 0 : -1}
+              onclick={() => selectTab(tab.id)}
+              onkeydown={(e) => handleTabKeydown(e, tab.id)}
+            >
+              <Icon size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          {/each}
+        </div>
+      {/each}
+    </div>
+
+    <!-- Full-width active section -->
+    <div class="min-w-0">
+      {#if activeTab === 'timing'}
+        <TimingTab
+          {locale}
+          bind:switchCfg
+          guardianCount={guardians.length}
+          onSaved={loadAll}
+          onError={(m) => (error = m)}
+        />
+      {:else if activeTab === 'notifications'}
+        <NotificationsTab
+          {locale}
+          bind:smtp
+          bind:tg
+          {channels}
+          {healthLog}
+          onReload={loadAll}
+          onError={(m) => (error = m)}
+        />
+      {:else if activeTab === 'guardians'}
+        <GuardiansTab
+          {locale}
+          bind:switchCfg
+          {guardians}
+          onReload={loadAll}
+          onError={(m) => (error = m)}
+        />
+      {:else if activeTab === 'storage'}
+        <StorageTab
+          {locale}
+          bind:s3
+          onReload={loadAll}
+          onError={(m) => (error = m)}
+          onOpenKit={openKitModal}
+        />
+      {:else if activeTab === 'security'}
+        <SecurityTab
+          {locale}
+          {owner}
+          {passkeysSupported}
+          {passkeyRpId}
+          {passkeyUserId}
+          {passkeys}
+          bind:oidcCfg
+          {onAuthChange}
+          onReload={loadAll}
+          onError={(m) => (error = m)}
+        />
+      {:else if activeTab === 'profile'}
+        <ProfileTab
+          {locale}
+          {owner}
+          {onLocaleChange}
+          {onAuthChange}
+          onSaved={loadAll}
+          onSelectTab={selectTab}
+          onOpenKit={openKitModal}
+        />
+      {:else if activeTab === 'activity'}
+        <ActivityTab {locale} {audit} />
+      {/if}
+    </div>
+  </div>
 </div>
 
 <!-- Offline Emergency USB Kit Dialog -->

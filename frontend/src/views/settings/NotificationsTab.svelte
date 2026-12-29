@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight, Mail, MessageCircle, Pencil, Plus, Send, Trash2, X } from '@lucide/svelte';
+  import { Mail, MessageCircle, Pencil, Plus, Send, Trash2, X } from '@lucide/svelte';
   import AlertBanner from '../../components/AlertBanner.svelte';
   import PasswordInput from '../../components/PasswordInput.svelte';
   import ToggleSwitch from '../../components/ToggleSwitch.svelte';
@@ -35,21 +35,8 @@
     onError: (msg: string) => void;
   } = $props();
 
+  let subTab = $state<'smtp' | 'telegram' | 'channels'>('smtp');
   let busy = $state(false);
-  let smtpDetailsOpen = $state(false);
-  let tgDetailsOpen = $state(false);
-  let disclosuresInitialized = $state(false);
-
-  // Open technical forms by default only when not yet configured
-  $effect(() => {
-    if (!disclosuresInitialized) {
-      smtpDetailsOpen = !smtp.host;
-      tgDetailsOpen = !tg.has_bot_token && !tg.owner_chat_id;
-      if (smtp.host || tg.has_bot_token || tg.owner_chat_id) {
-        disclosuresInitialized = true;
-      }
-    }
-  });
 
   // Multi-channel modal state
   let channelDialog: HTMLDialogElement | undefined = $state();
@@ -105,7 +92,6 @@
       });
       smtp.password = '';
       toast.success(t(locale, 'smtpSaved'));
-      smtpDetailsOpen = false;
       await onReload();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -116,10 +102,7 @@
 
   async function toggleSmtpEnabled(next: boolean) {
     smtp.enabled = next;
-    if (!smtp.host) {
-      smtpDetailsOpen = true;
-      return;
-    }
+    if (!smtp.host) return;
     try {
       await apiFetch('/notifications/smtp', {
         method: 'PUT',
@@ -183,7 +166,6 @@
       });
       tg.bot_token = '';
       toast.success(t(locale, 'telegramSaved'));
-      tgDetailsOpen = false;
       await onReload();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -194,10 +176,7 @@
 
   async function toggleTgEnabled(next: boolean) {
     tg.enabled = next;
-    if (!tg.has_bot_token && !tg.bot_token) {
-      tgDetailsOpen = true;
-      return;
-    }
+    if (!tg.has_bot_token && !tg.bot_token) return;
     try {
       await apiFetch('/notifications/telegram', {
         method: 'PUT',
@@ -385,224 +364,223 @@
   }
 </script>
 
-<div role="tabpanel" aria-labelledby="settings-tab-notifications" class="space-y-5">
-  <!-- 1. Email (SMTP) -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <Mail size={18} strokeWidth={1.85} />
-        </span>
-        <div class="min-w-0 space-y-0.5">
-          <h2 class="text-base font-semibold">{t(locale, 'smtpTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">
-            {#if smtp.host}
-              {smtp.host}{smtp.from_email ? ` · ${smtp.from_email}` : ''}
-            {:else}
-              {t(locale, 'smtpSectionDesc')}
-            {/if}
-          </p>
-          <p class="text-xs pt-0.5" style="color: {smtp.enabled && smtp.host ? 'var(--safe)' : 'var(--ink-muted)'}">
-            {smtp.enabled && smtp.host ? t(locale, 'active') : smtp.host ? t(locale, 'inactive') : t(locale, 'notConfigured')}
-          </p>
+<div role="tabpanel" aria-labelledby="settings-tab-notifications" class="settings-panel">
+  <!-- Internal sub-tabs -->
+  <div role="tablist" aria-label={t(locale, 'tabNotifications')} class="subtabs">
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'smtp'}
+      onclick={() => (subTab = 'smtp')}
+    >
+      <Mail size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'smtpTitle')}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'telegram'}
+      onclick={() => (subTab = 'telegram')}
+    >
+      <MessageCircle size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'telegramTitle')}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'channels'}
+      onclick={() => (subTab = 'channels')}
+    >
+      <Send size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'channelsTitle')}</span>
+    </button>
+  </div>
+
+  <!-- Sub-tab 1: Email (SMTP) -->
+  {#if subTab === 'smtp'}
+    <form onsubmit={saveSmtp}>
+      <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+        <div class="space-y-0.5 min-w-0">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-base font-semibold">{t(locale, 'smtpTitle')}</h2>
+            <span class="inline-flex items-center gap-1.5 text-xs" style="color: var(--ink-muted)">
+              <span class="status-dot {smtp.enabled && smtp.host ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+              <span>{smtp.enabled && smtp.host ? t(locale, 'active') : smtp.host ? t(locale, 'inactive') : t(locale, 'notConfigured')}</span>
+            </span>
+          </div>
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'smtpSectionDesc')}</p>
         </div>
-      </div>
-      <div class="shrink-0">
         <ToggleSwitch
           checked={smtp.enabled}
           label={t(locale, 'active')}
           onchange={(checked) => void toggleSmtpEnabled(checked)}
         />
       </div>
-    </div>
 
-    <details class="disclosure" bind:open={smtpDetailsOpen}>
-      <summary>
-        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-        <span>{smtpDetailsOpen ? t(locale, 'hideConfigBtn') : smtp.host ? t(locale, 'editConfigBtn') : t(locale, 'configureBtn')}</span>
-      </summary>
-      <form class="disclosure-body pt-4 space-y-4" onsubmit={saveSmtp}>
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div class="sm:col-span-2">
-            <label for="sh" class="field-label">{t(locale, 'smtpHost')}</label>
-            <input id="sh" type="text" autocorrect="off" autocapitalize="none" placeholder="smtp.example.com" bind:value={smtp.host} />
-          </div>
-          <div>
-            <label for="sp" class="field-label">{t(locale, 'smtpPort')}</label>
-            <input id="sp" type="number" bind:value={smtp.port} />
-          </div>
-          <div>
-            <label for="st" class="field-label">{t(locale, 'smtpTls')}</label>
-            <select id="st" bind:value={smtp.tls_mode}>
-              <option value="starttls">STARTTLS</option>
-              <option value="smtps">SSL / TLS</option>
-              <option value="none">{t(locale, 'smtpTlsNone')}</option>
-            </select>
-          </div>
-          <div>
-            <label for="su" class="field-label">{t(locale, 'smtpUser')}</label>
-            <input id="su" type="text" autocorrect="off" autocapitalize="none" bind:value={smtp.username} />
-          </div>
-          <div>
-            <label for="spw" class="field-label">
-              {t(locale, 'smtpPassword')} {smtp.has_password ? `(${t(locale, 'smtpSavedPw')})` : ''}
-            </label>
-            <PasswordInput id="spw" placeholder={smtp.has_password ? '••••••••' : ''} {locale} bind:value={smtp.password} />
-          </div>
-          <div>
-            <label for="sf" class="field-label">{t(locale, 'smtpFromEmail')}</label>
-            <input id="sf" type="email" autocorrect="off" autocapitalize="none" bind:value={smtp.from_email} />
-          </div>
-          <div>
-            <label for="sfn" class="field-label">{t(locale, 'smtpFromName')}</label>
-            <input id="sfn" type="text" bind:value={smtp.from_name} />
-          </div>
+      <div class="settings-row grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div class="md:col-span-2">
+          <label for="sh" class="field-label">{t(locale, 'smtpHost')}</label>
+          <input id="sh" type="text" autocorrect="off" autocapitalize="none" placeholder="smtp.example.com" bind:value={smtp.host} />
         </div>
-
-        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 pt-2 border-t" style="border-color: var(--border)">
-          <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
-          <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={testSmtp}>{t(locale, 'smtpTest')}</button>
-          <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={runHealth}>{t(locale, 'smtpVerify')}</button>
+        <div>
+          <label for="sp" class="field-label">{t(locale, 'smtpPort')}</label>
+          <input id="sp" type="number" bind:value={smtp.port} />
         </div>
-
-        {#if healthLog.length > 0}
-          <div class="pt-3 border-t space-y-2" style="border-color: var(--border)">
-            <p class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'smtpHistory')}</p>
-            <div class="space-y-1.5 text-xs">
-              {#each healthLog.slice(0, 3) as h}
-                <div class="flex flex-wrap items-center gap-2">
-                  <span style="color: {h.ok ? 'var(--safe)' : 'var(--danger)'}" class="font-semibold">
-                    {h.ok ? t(locale, 'healthy') : t(locale, 'failing')}
-                  </span>
-                  <span class="tabular-nums" style="color: var(--ink-muted)">{formatTimestamp(h.checked_at, locale)}</span>
-                  {#if !h.ok && h.error_message}
-                    <span style="color: var(--danger)">{h.error_message}</span>
-                  {/if}
-                </div>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </form>
-    </details>
-  </section>
-
-  <!-- 2. Telegram (1-tap check-in) -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <MessageCircle size={18} strokeWidth={1.85} />
-        </span>
-        <div class="min-w-0 space-y-0.5">
-          <h2 class="text-base font-semibold">{t(locale, 'telegramTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">
-            {#if tg.has_bot_token && tg.owner_chat_id}
-              Chat ID {tg.owner_chat_id}
-            {:else}
-              {t(locale, 'telegramSectionDesc')}
-            {/if}
-          </p>
-          <p class="text-xs pt-0.5" style="color: {tg.enabled && tg.has_bot_token ? 'var(--safe)' : 'var(--ink-muted)'}">
-            {tg.enabled && tg.has_bot_token ? t(locale, 'active') : tg.has_bot_token ? t(locale, 'inactive') : t(locale, 'notConfigured')}
-          </p>
+        <div>
+          <label for="st" class="field-label">{t(locale, 'smtpTls')}</label>
+          <select id="st" bind:value={smtp.tls_mode}>
+            <option value="starttls">STARTTLS</option>
+            <option value="smtps">SSL / TLS</option>
+            <option value="none">{t(locale, 'smtpTlsNone')}</option>
+          </select>
+        </div>
+        <div>
+          <label for="su" class="field-label">{t(locale, 'smtpUser')}</label>
+          <input id="su" type="text" autocorrect="off" autocapitalize="none" bind:value={smtp.username} />
+        </div>
+        <div>
+          <label for="spw" class="field-label">
+            {t(locale, 'smtpPassword')} {smtp.has_password ? `(${t(locale, 'smtpSavedPw')})` : ''}
+          </label>
+          <PasswordInput id="spw" placeholder={smtp.has_password ? '••••••••' : ''} {locale} bind:value={smtp.password} />
+        </div>
+        <div class="md:col-span-2">
+          <label for="sf" class="field-label">{t(locale, 'smtpFromEmail')}</label>
+          <input id="sf" type="email" autocorrect="off" autocapitalize="none" bind:value={smtp.from_email} />
+        </div>
+        <div>
+          <label for="sfn" class="field-label">{t(locale, 'smtpFromName')}</label>
+          <input id="sfn" type="text" bind:value={smtp.from_name} />
         </div>
       </div>
-      <div class="shrink-0">
+
+      <div class="settings-row flex flex-col sm:flex-row sm:flex-wrap gap-2.5 justify-end" style="background-color: var(--surface-elevated)">
+        <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={testSmtp}>{t(locale, 'smtpTest')}</button>
+        <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={runHealth}>{t(locale, 'smtpVerify')}</button>
+        <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
+      </div>
+
+      {#if healthLog.length > 0}
+        <div class="settings-row space-y-2.5">
+          <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted)">{t(locale, 'smtpHistory')}</p>
+          <div class="divide-y" style="border-color: var(--border)">
+            {#each healthLog.slice(0, 5) as h}
+              <div class="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center gap-3 text-xs">
+                <span class="inline-flex items-center gap-1.5 font-medium" style="color: {h.ok ? 'var(--safe)' : 'var(--danger)'}">
+                  <span class="status-dot {h.ok ? 'status-dot-safe' : 'status-dot-danger'}" aria-hidden="true"></span>
+                  <span>{h.ok ? t(locale, 'healthy') : t(locale, 'failing')}</span>
+                </span>
+                <span class="tabular-nums" style="color: var(--ink-muted)">{formatTimestamp(h.checked_at, locale)}</span>
+                {#if !h.ok && h.error_message}
+                  <span style="color: var(--danger)">{h.error_message}</span>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+    </form>
+
+  <!-- Sub-tab 2: Telegram -->
+  {:else if subTab === 'telegram'}
+    <form onsubmit={saveTg}>
+      <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+        <div class="space-y-0.5 min-w-0 max-w-2xl">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-base font-semibold">{t(locale, 'telegramTitle')}</h2>
+            <span class="inline-flex items-center gap-1.5 text-xs" style="color: var(--ink-muted)">
+              <span class="status-dot {tg.enabled && tg.has_bot_token ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+              <span>{tg.enabled && tg.has_bot_token ? t(locale, 'active') : tg.has_bot_token ? t(locale, 'inactive') : t(locale, 'notConfigured')}</span>
+            </span>
+          </div>
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'telegramDesc')}</p>
+        </div>
         <ToggleSwitch
           checked={tg.enabled}
           label={t(locale, 'active')}
           onchange={(checked) => void toggleTgEnabled(checked)}
         />
       </div>
-    </div>
 
-    <details class="disclosure" bind:open={tgDetailsOpen}>
-      <summary>
-        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-        <span>{tgDetailsOpen ? t(locale, 'hideConfigBtn') : tg.has_bot_token ? t(locale, 'editConfigBtn') : t(locale, 'configureBtn')}</span>
-      </summary>
-      <form class="disclosure-body pt-4 space-y-4" onsubmit={saveTg}>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'telegramDesc')}</p>
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label for="tgt" class="field-label">
-              {t(locale, 'telegramToken')} {tg.has_bot_token ? `(${t(locale, 'smtpSavedPw')})` : ''}
-            </label>
-            <PasswordInput id="tgt" placeholder={tg.has_bot_token ? '••••••••' : ''} {locale} bind:value={tg.bot_token} />
-          </div>
-          <div>
-            <label for="tgc" class="field-label">{t(locale, 'telegramChatId')}</label>
-            <input id="tgc" type="text" autocorrect="off" autocapitalize="none" bind:value={tg.owner_chat_id} />
-          </div>
+      <div class="settings-row grid gap-4 md:grid-cols-2">
+        <div>
+          <label for="tgt" class="field-label">
+            {t(locale, 'telegramToken')} {tg.has_bot_token ? `(${t(locale, 'smtpSavedPw')})` : ''}
+          </label>
+          <PasswordInput id="tgt" placeholder={tg.has_bot_token ? '••••••••' : ''} {locale} bind:value={tg.bot_token} />
         </div>
-        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 pt-2 border-t" style="border-color: var(--border)">
-          <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
-          <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={testTg}>{t(locale, 'telegramTest')}</button>
-        </div>
-      </form>
-    </details>
-  </section>
-
-  <!-- 3. More channels & Apprise -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <Send size={18} strokeWidth={1.85} />
-        </span>
-        <div class="min-w-0 space-y-0.5">
-          <h2 class="text-base font-semibold">{t(locale, 'channelsTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'channelsDesc')}</p>
+        <div>
+          <label for="tgc" class="field-label">{t(locale, 'telegramChatId')}</label>
+          <input id="tgc" type="text" autocorrect="off" autocapitalize="none" bind:value={tg.owner_chat_id} />
         </div>
       </div>
-      <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto shrink-0" onclick={openNewChannel}>
+
+      <div class="settings-row flex flex-col sm:flex-row sm:flex-wrap gap-2.5 justify-end" style="background-color: var(--surface-elevated)">
+        <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" onclick={testTg}>{t(locale, 'telegramTest')}</button>
+        <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
+      </div>
+    </form>
+
+  <!-- Sub-tab 3: More channels & Apprise -->
+  {:else}
+    <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+      <div class="space-y-0.5 min-w-0 max-w-2xl">
+        <h2 class="text-base font-semibold">{t(locale, 'channelsTitle')}</h2>
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'channelsDesc')}</p>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm w-full sm:w-auto shrink-0" onclick={openNewChannel}>
         <Plus size={16} strokeWidth={2} aria-hidden="true" />
         <span>{t(locale, 'addChannel')}</span>
       </button>
     </div>
 
-    {#if channels.length === 0}
-      <p class="text-sm pt-1" style="color: var(--ink-muted)">{t(locale, 'noChannels')}</p>
-    {:else}
-      <div class="divide-y border-t" style="border-color: var(--border)">
-        {#each channels as ch}
-          <div class="py-3.5 last:pb-0 flex flex-wrap items-center justify-between gap-3">
-            <div class="space-y-0.5 min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <strong class="text-sm">{ch.name}</strong>
-                <span class="text-xs" style="color: var(--ink-muted)">· {ch.kind}</span>
-                <span class="text-xs" style="color: {ch.enabled ? 'var(--safe)' : 'var(--ink-muted)'}">
-                  · {ch.enabled ? t(locale, 'active') : t(locale, 'inactive')}
-                </span>
+    <div class="settings-row">
+      {#if channels.length === 0}
+        <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noChannels')}</p>
+      {:else}
+        <div class="divide-y" style="border-color: var(--border)">
+          {#each channels as ch}
+            <div class="py-3.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
+              <div class="space-y-0.5 min-w-0">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <strong class="text-sm">{ch.name}</strong>
+                  <span class="text-xs" style="color: var(--ink-muted)">{ch.kind}</span>
+                  <span class="inline-flex items-center gap-1.5 text-xs" style="color: {ch.enabled ? 'var(--safe)' : 'var(--ink-muted)'}">
+                    <span class="status-dot {ch.enabled ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+                    <span>{ch.enabled ? t(locale, 'active') : t(locale, 'inactive')}</span>
+                  </span>
+                </div>
+                {#if ch.last_error}
+                  <p class="text-xs" style="color: var(--danger)">{ch.last_error}</p>
+                {:else if ch.last_test_at}
+                  <p class="text-xs tabular-nums" style="color: var(--ink-muted)">
+                    {t(locale, 'channelLastTest')}: {formatTimestamp(ch.last_test_at, locale)}
+                    {#if ch.last_test_ok !== null}
+                      · {ch.last_test_ok ? t(locale, 'healthy') : t(locale, 'failing')}
+                    {/if}
+                  </p>
+                {/if}
               </div>
-              {#if ch.last_error}
-                <p class="text-xs" style="color: var(--danger)">{ch.last_error}</p>
-              {:else if ch.last_test_at}
-                <p class="text-xs tabular-nums" style="color: var(--ink-muted)">
-                  {t(locale, 'channelLastTest')}: {formatTimestamp(ch.last_test_at, locale)}
-                  {#if ch.last_test_ok !== null}
-                    · {ch.last_test_ok ? t(locale, 'healthy') : t(locale, 'failing')}
-                  {/if}
-                </p>
-              {/if}
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" class="btn btn-secondary btn-sm" onclick={() => testSavedChannel(ch.id)}>
+                  {t(locale, 'smtpTest')}
+                </button>
+                <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'edit')} onclick={() => openEditChannel(ch)}>
+                  <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
+                </button>
+                <button type="button" class="btn btn-danger-soft btn-icon" aria-label={t(locale, 'delete')} onclick={() => delChannel(ch.id)}>
+                  <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
+                </button>
+              </div>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <button type="button" class="btn btn-secondary btn-sm" onclick={() => testSavedChannel(ch.id)}>
-                {t(locale, 'smtpTest')}
-              </button>
-              <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'edit')} onclick={() => openEditChannel(ch)}>
-                <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
-              </button>
-              <button type="button" class="btn btn-danger-soft btn-icon" aria-label={t(locale, 'delete')} onclick={() => delChannel(ch.id)}>
-                <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <!-- Multi-channel Notification Dialog -->

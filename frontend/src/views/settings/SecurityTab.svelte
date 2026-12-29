@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight, CircleCheck, KeyRound, Lock, Pencil, Plus, ShieldCheck, Trash2, Unlink, X } from '@lucide/svelte';
+  import { KeyRound, Lock, Pencil, Plus, ShieldCheck, Trash2, Unlink, X } from '@lucide/svelte';
   import AlertBanner from '../../components/AlertBanner.svelte';
   import CopyButton from '../../components/CopyButton.svelte';
   import PasswordInput from '../../components/PasswordInput.svelte';
@@ -39,8 +39,9 @@
     onError: (msg: string) => void;
   } = $props();
 
+  let subTab = $state<'access' | 'passkeys' | 'oidc'>('access');
+
   // Password change
-  let pwOpen = $state(false);
   let curPassword = $state('');
   let newPassword = $state('');
   let confirmPassword = $state('');
@@ -63,8 +64,7 @@
   let passkeyBusy = $state(false);
   let passkeyError = $state('');
 
-  // OIDC disclosure
-  let oidcOpen = $state(false);
+  // OIDC state
   let oidcBusy = $state(false);
   let oidcError = $state('');
   let oidcFeedback = $state('');
@@ -85,7 +85,6 @@
       curPassword = '';
       newPassword = '';
       confirmPassword = '';
-      pwOpen = false;
       toast.success(t(locale, 'passwordChanged'));
       await onReload();
     } catch (err) {
@@ -280,76 +279,59 @@
   }
 </script>
 
-<div role="tabpanel" aria-labelledby="settings-tab-security" class="space-y-5">
-  <!-- 1. Account Password -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <Lock size={18} strokeWidth={1.85} />
-        </span>
-        <div class="space-y-0.5 min-w-0">
-          <h2 class="text-base font-semibold">{t(locale, 'changePasswordTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passwordSectionDesc')}</p>
-        </div>
-      </div>
-    </div>
+<div role="tabpanel" aria-labelledby="settings-tab-security" class="settings-panel">
+  <!-- Internal sub-tabs -->
+  <div role="tablist" aria-label={t(locale, 'tabSecurity')} class="subtabs">
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'access'}
+      onclick={() => (subTab = 'access')}
+    >
+      <Lock size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'secSubTabAccess')}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'passkeys'}
+      onclick={() => (subTab = 'passkeys')}
+    >
+      <KeyRound size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'passkeysTitle')}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'oidc'}
+      onclick={() => (subTab = 'oidc')}
+    >
+      <ShieldCheck size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'oidcTitle')}</span>
+    </button>
+  </div>
 
-    <details class="disclosure" bind:open={pwOpen}>
-      <summary>
-        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-        <span>{pwOpen ? t(locale, 'hideConfigBtn') : t(locale, 'changePasswordTitle')}</span>
-      </summary>
-      <form class="disclosure-body pt-4 space-y-4" onsubmit={submitChangePassword}>
-        {#if pwError}
-          <AlertBanner kind="error" message={pwError} {locale} onDismiss={() => (pwError = '')} />
-        {/if}
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div class="sm:col-span-2">
-            <label for="cp-cur" class="field-label">{t(locale, 'currentPassword')}</label>
-            <PasswordInput id="cp-cur" autocomplete="current-password" required {locale} bind:value={curPassword} />
-          </div>
-          <div>
-            <label for="cp-new" class="field-label">{t(locale, 'newPassword')}</label>
-            <PasswordInput id="cp-new" autocomplete="new-password" minlength={10} required ariaDescribedby="cp-hint" {locale} bind:value={newPassword} />
-            <span id="cp-hint" class="field-hint">{t(locale, 'passwordHint')}</span>
-          </div>
-          <div>
-            <label for="cp-conf" class="field-label">{t(locale, 'confirmPassword')}</label>
-            <PasswordInput id="cp-conf" autocomplete="new-password" minlength={10} required {locale} bind:value={confirmPassword} />
-          </div>
-        </div>
-        <div class="flex justify-end pt-2 border-t" style="border-color: var(--border)">
-          <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={pwBusy}>
-            {pwBusy ? t(locale, 'saving') : t(locale, 'save')}
-          </button>
-        </div>
-      </form>
-    </details>
-  </section>
-
-  <!-- 2. Two-Factor Authentication (2FA TOTP) -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0 max-w-xl">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <ShieldCheck size={18} strokeWidth={1.85} />
-        </span>
-        <div class="space-y-0.5 min-w-0">
+  <!-- Sub-tab 1: 2FA + Password -->
+  {#if subTab === 'access'}
+    <div class="settings-row flex flex-wrap items-start justify-between gap-4">
+      <div class="space-y-1 max-w-2xl">
+        <div class="flex flex-wrap items-center gap-2.5">
           <h2 class="text-base font-semibold">{t(locale, 'twoFactorTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'totpSectionDesc')}</p>
-          <p class="text-xs pt-0.5 flex flex-wrap items-center gap-1.5" style="color: {owner?.totp_enabled ? 'var(--safe)' : 'var(--ink-muted)'}">
-            {#if owner?.totp_enabled}
-              <CircleCheck size={13} strokeWidth={2.2} aria-hidden="true" />
-              <span>{t(locale, 'twoFactorEnabled')}</span>
-              <span style="color: var(--ink-muted)">
-                · {t(locale, 'recoveryCodesLeft')}: <strong class="tabular-nums" style="color: var(--ink)">{owner.recovery_codes_remaining}</strong>
-              </span>
-            {:else}
-              <span>{t(locale, 'twoFactorDisabled')}</span>
-            {/if}
-          </p>
+          <span class="inline-flex items-center gap-1.5 text-xs" style="color: {owner?.totp_enabled ? 'var(--safe)' : 'var(--warn)'}">
+            <span class="status-dot {owner?.totp_enabled ? 'status-dot-safe' : 'status-dot-warn'}" aria-hidden="true"></span>
+            <span>{owner?.totp_enabled ? t(locale, 'twoFactorEnabled') : t(locale, 'twoFactorDisabled')}</span>
+          </span>
         </div>
+        <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'twoFactorDesc')}</p>
+        {#if owner?.totp_enabled}
+          <p class="text-xs pt-0.5" style="color: var(--ink-muted)">
+            {t(locale, 'recoveryCodesLeft')}:
+            <strong class="tabular-nums" style="color: var(--ink)">{owner.recovery_codes_remaining}</strong>
+          </p>
+        {/if}
       </div>
 
       <div class="flex flex-wrap gap-2 shrink-0">
@@ -363,25 +345,51 @@
         {/if}
       </div>
     </div>
-  </section>
 
-  <!-- 3. Passkeys / Biometric Sign-In -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0 max-w-xl">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <KeyRound size={18} strokeWidth={1.85} />
-        </span>
-        <div class="space-y-0.5 min-w-0">
-          <h2 class="text-base font-semibold">{t(locale, 'passkeysTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passkeySectionDesc')}</p>
+    <form class="settings-row space-y-5" onsubmit={submitChangePassword}>
+      <div class="space-y-0.5">
+        <h2 class="text-base font-semibold">{t(locale, 'changePasswordTitle')}</h2>
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passwordSectionDesc')}</p>
+      </div>
+
+      {#if pwError}
+        <AlertBanner kind="error" message={pwError} {locale} onDismiss={() => (pwError = '')} />
+      {/if}
+
+      <div class="grid gap-4 md:grid-cols-3 items-start">
+        <div>
+          <label for="cp-cur" class="field-label">{t(locale, 'currentPassword')}</label>
+          <PasswordInput id="cp-cur" autocomplete="current-password" required {locale} bind:value={curPassword} />
+        </div>
+        <div>
+          <label for="cp-new" class="field-label">{t(locale, 'newPassword')}</label>
+          <PasswordInput id="cp-new" autocomplete="new-password" minlength={10} required ariaDescribedby="cp-hint" {locale} bind:value={newPassword} />
+          <span id="cp-hint" class="field-hint">{t(locale, 'passwordHint')}</span>
+        </div>
+        <div>
+          <label for="cp-conf" class="field-label">{t(locale, 'confirmPassword')}</label>
+          <PasswordInput id="cp-conf" autocomplete="new-password" minlength={10} required {locale} bind:value={confirmPassword} />
         </div>
       </div>
 
+      <div class="flex justify-end">
+        <button type="submit" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={pwBusy}>
+          {pwBusy ? t(locale, 'saving') : t(locale, 'changePasswordTitle')}
+        </button>
+      </div>
+    </form>
+
+  <!-- Sub-tab 2: Passkeys -->
+  {:else if subTab === 'passkeys'}
+    <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+      <div class="space-y-0.5 max-w-2xl">
+        <h2 class="text-base font-semibold">{t(locale, 'passkeysTitle')}</h2>
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passkeysDesc')}</p>
+      </div>
       {#if passkeysSupported}
         <button
           type="button"
-          class="btn btn-secondary btn-sm shrink-0"
+          class="btn btn-primary btn-sm shrink-0"
           onclick={() => { passkeyError = ''; newPasskeyName = ''; passkeyDialog?.showModal(); }}
         >
           <Plus size={15} strokeWidth={2} aria-hidden="true" />
@@ -390,66 +398,54 @@
       {/if}
     </div>
 
-    {#if !passkeysSupported}
-      <p class="text-xs" style="color: var(--ink-muted)">{t(locale, 'passkeyNotSupported')}</p>
-    {:else if passkeys.length === 0}
-      <p class="text-sm pt-1" style="color: var(--ink-muted)">{t(locale, 'passkeysEmpty')}</p>
-    {:else}
-      <div class="divide-y border-t" style="border-color: var(--border)">
-        {#each passkeys as pk}
-          <div class="py-3 last:pb-0 flex items-center justify-between gap-3">
-            <div class="min-w-0 space-y-0.5">
-              <div class="text-sm font-semibold truncate">{pk.name}</div>
-              <div class="text-xs tabular-nums" style="color: var(--ink-muted)">
-                {t(locale, 'passkeyCreatedLabel')}: {formatTimestamp(pk.created_at, locale)} ·
-                {t(locale, 'passkeyLastUsedLabel')}: {pk.last_used_at ? formatTimestamp(pk.last_used_at, locale) : t(locale, 'passkeyNeverUsed')}
+    <div class="settings-row">
+      {#if !passkeysSupported}
+        <p class="text-sm py-4 text-center" style="color: var(--ink-muted)">{t(locale, 'passkeyNotSupported')}</p>
+      {:else if passkeys.length === 0}
+        <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'passkeysEmpty')}</p>
+      {:else}
+        <div class="divide-y" style="border-color: var(--border)">
+          {#each passkeys as pk}
+            <div class="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+              <div class="min-w-0 space-y-0.5">
+                <div class="text-sm font-semibold truncate">{pk.name}</div>
+                <div class="text-xs tabular-nums" style="color: var(--ink-muted)">
+                  {t(locale, 'passkeyCreatedLabel')}: {formatTimestamp(pk.created_at, locale)} ·
+                  {t(locale, 'passkeyLastUsedLabel')}: {pk.last_used_at ? formatTimestamp(pk.last_used_at, locale) : t(locale, 'passkeyNeverUsed')}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'edit')} onclick={() => renamePasskey(pk)}>
+                  <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
+                </button>
+                <button type="button" class="btn btn-danger-soft btn-icon" aria-label={t(locale, 'delete')} onclick={() => deletePasskey(pk.id)}>
+                  <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
+                </button>
               </div>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'edit')} onclick={() => renamePasskey(pk)}>
-                <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
-              </button>
-              <button type="button" class="btn btn-danger-soft btn-icon" aria-label={t(locale, 'delete')} onclick={() => deletePasskey(pk.id)}>
-                <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
-
-  <!-- 4. SSO / OIDC (collapsed by default) -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0 max-w-xl">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <ShieldCheck size={18} strokeWidth={1.85} />
-        </span>
-        <div class="space-y-0.5 min-w-0">
-          <h2 class="text-base font-semibold">{t(locale, 'oidcTitle')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">
-            {#if oidcCfg.enabled && oidcCfg.provider_name}
-              {oidcCfg.provider_name}{oidcCfg.linked_subject ? ` · ${oidcCfg.linked_subject}` : ''}
-            {:else}
-              {t(locale, 'oidcSectionDesc')}
-            {/if}
-          </p>
-          <p class="text-xs pt-0.5" style="color: {oidcCfg.enabled ? 'var(--safe)' : 'var(--ink-muted)'}">
-            {oidcCfg.enabled ? t(locale, 'active') : t(locale, 'notConfigured')}
-          </p>
+          {/each}
         </div>
-      </div>
+      {/if}
     </div>
 
-    <details class="disclosure" bind:open={oidcOpen}>
-      <summary>
-        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-        <span>{oidcOpen ? t(locale, 'hideConfigBtn') : oidcCfg.issuer_url ? t(locale, 'editConfigBtn') : t(locale, 'configureBtn')}</span>
-      </summary>
-      <form class="disclosure-body pt-4 space-y-4" onsubmit={saveOidc}>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'oidcDesc')}</p>
+  <!-- Sub-tab 3: OIDC / SSO -->
+  {:else}
+    <form onsubmit={saveOidc}>
+      <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+        <div class="space-y-0.5 max-w-2xl">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-base font-semibold">{t(locale, 'oidcTitle')}</h2>
+            <span class="inline-flex items-center gap-1.5 text-xs" style="color: var(--ink-muted)">
+              <span class="status-dot {oidcCfg.enabled ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+              <span>{oidcCfg.enabled ? t(locale, 'active') : t(locale, 'notConfigured')}</span>
+            </span>
+          </div>
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'oidcDesc')}</p>
+        </div>
+        <ToggleSwitch bind:checked={oidcCfg.enabled} label={t(locale, 'active')} />
+      </div>
 
+      <div class="settings-row space-y-5">
         {#if oidcError}
           <AlertBanner kind="error" message={oidcError} {locale} onDismiss={() => (oidcError = '')} />
         {/if}
@@ -457,17 +453,15 @@
           <AlertBanner kind="success" message={oidcFeedback} {locale} onDismiss={() => (oidcFeedback = '')} />
         {/if}
 
-        <ToggleSwitch bind:checked={oidcCfg.enabled} label={t(locale, 'active')} />
-
-        <div class="card-muted space-y-1.5">
-          <div class="flex items-center justify-between gap-2">
+        <div class="card-muted flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0 space-y-0.5">
             <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'oidcRedirectUri')}</span>
-            <CopyButton text={oidcCfg.redirect_uri} {locale} />
+            <div class="font-mono text-xs break-all select-all">{oidcCfg.redirect_uri}</div>
           </div>
-          <div class="font-mono text-xs break-all select-all">{oidcCfg.redirect_uri}</div>
+          <CopyButton text={oidcCfg.redirect_uri} {locale} />
         </div>
 
-        <div class="grid gap-3.5 sm:grid-cols-2">
+        <div class="grid gap-4 md:grid-cols-2">
           <div>
             <label for="oidc-prov" class="field-label">{t(locale, 'oidcProviderName')}</label>
             <input id="oidc-prov" type="text" bind:value={oidcCfg.provider_name} placeholder="Pocket ID" />
@@ -476,7 +470,7 @@
             <label for="oidc-scopes" class="field-label">{t(locale, 'oidcScopes')}</label>
             <input id="oidc-scopes" type="text" bind:value={oidcCfg.scopes} placeholder="openid email profile" />
           </div>
-          <div class="sm:col-span-2">
+          <div class="md:col-span-2">
             <label for="oidc-iss" class="field-label">{t(locale, 'oidcIssuerUrl')}</label>
             <input id="oidc-iss" type="url" autocorrect="off" autocapitalize="none" bind:value={oidcCfg.issuer_url} placeholder="https://auth.example.com" />
           </div>
@@ -506,16 +500,16 @@
             </button>
           {/if}
         </div>
+      </div>
 
-        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 pt-2 border-t justify-end" style="border-color: var(--border)">
-          <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={oidcBusy} onclick={testOidc}>
-            {t(locale, 'oidcTestDiscovery')}
-          </button>
-          <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={oidcBusy}>{t(locale, 'save')}</button>
-        </div>
-      </form>
-    </details>
-  </section>
+      <div class="settings-row flex flex-col sm:flex-row sm:flex-wrap gap-2.5 justify-end" style="background-color: var(--surface-elevated)">
+        <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={oidcBusy} onclick={testOidc}>
+          {t(locale, 'oidcTestDiscovery')}
+        </button>
+        <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={oidcBusy}>{t(locale, 'save')}</button>
+      </div>
+    </form>
+  {/if}
 </div>
 
 <!-- 2FA Setup Dialog -->

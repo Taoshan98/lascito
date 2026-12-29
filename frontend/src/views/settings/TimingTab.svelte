@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { ChevronRight } from '@lucide/svelte';
   import { apiFetch } from '../../lib/api';
   import { t, tf, type Locale } from '../../lib/i18n';
   import { toast } from '../../lib/toast';
@@ -107,24 +106,31 @@
   }
 </script>
 
-<div role="tabpanel" aria-labelledby="settings-tab-timing" class="space-y-5">
-  <form class="settings-section space-y-6" onsubmit={saveSwitch}>
-    <div class="space-y-2.5">
-      <span class="field-label mb-0">{t(locale, 'presetsLabel')}</span>
-      <div class="flex flex-wrap gap-2">
-        <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('frequent')}>
-          {t(locale, 'presetFrequent')}
-        </button>
-        <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('balanced')}>
-          {t(locale, 'presetBalanced')}
-        </button>
-        <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('relaxed')}>
-          {t(locale, 'presetRelaxed')}
-        </button>
+<div role="tabpanel" aria-labelledby="settings-tab-timing" class="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(19rem,0.85fr)] items-start">
+  <form class="settings-panel" onsubmit={saveSwitch}>
+    <!-- Presets -->
+    <div class="settings-row space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold">{t(locale, 'tabTiming')}</h2>
+          <p class="text-xs mt-0.5" style="color: var(--ink-muted)">{t(locale, 'presetsLabel')}</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('frequent')}>
+            {t(locale, 'presetFrequent')}
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('balanced')}>
+            {t(locale, 'presetBalanced')}
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={() => applyPreset('relaxed')}>
+            {t(locale, 'presetRelaxed')}
+          </button>
+        </div>
       </div>
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-2">
+    <!-- Main timing fields -->
+    <div class="settings-row grid gap-4 sm:grid-cols-2">
       <div>
         <label for="sc-int" class="field-label">{t(locale, 'checkInInterval')}</label>
         <input id="sc-int" type="number" min="1" bind:value={switchCfg.check_in_interval_days} />
@@ -143,12 +149,12 @@
       </div>
     </div>
 
-    <details class="disclosure">
-      <summary>
-        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-        <span>{t(locale, 'advancedTiming')}</span>
-      </summary>
-      <div class="disclosure-body pt-4 grid gap-4 sm:grid-cols-2">
+    <!-- Advanced timing -->
+    <div class="settings-row space-y-4">
+      <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted)">
+        {t(locale, 'advancedTiming')}
+      </p>
+      <div class="grid gap-4 sm:grid-cols-2">
         <div>
           <label for="sc-gw" class="field-label">{t(locale, 'guardianWaitDays')}</label>
           <input id="sc-gw" type="number" min="1" bind:value={switchCfg.guardian_wait_days} />
@@ -170,48 +176,54 @@
           <span class="field-hint">{t(locale, 'maxPassiveExtHint')}</span>
         </div>
       </div>
-    </details>
+    </div>
 
-    <div class="flex justify-end pt-2 border-t" style="border-color: var(--border)">
+    <!-- Footer action -->
+    <div class="settings-row flex justify-end" style="background-color: var(--surface-elevated)">
       <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
         {busy ? t(locale, 'saving') : t(locale, 'save')}
       </button>
     </div>
   </form>
 
-  <section class="settings-section space-y-4" style="background-color: var(--surface-elevated)">
-    <div class="space-y-1.5">
-      <p class="text-xs font-semibold" style="color: var(--accent)">{t(locale, 'timingFlowTitle')}</p>
+  <!-- Summary aside -->
+  <aside class="settings-panel xl:sticky xl:top-2">
+    <div class="settings-row space-y-2" style="background-color: var(--surface-elevated)">
+      <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--accent)">
+        {t(locale, 'timingFlowTitle')}
+      </p>
       <p class="text-sm leading-relaxed">{timingSummary}</p>
     </div>
 
-    <ol class="space-y-2.5 text-sm border-t pt-4" style="border-color: var(--border)">
-      <li class="flex items-center justify-between gap-2">
-        <span style="color: var(--ink-muted)">{t(locale, 'timingRowCheckin')}</span>
-        <strong class="tabular-nums">{Number(switchCfg.check_in_interval_days || 0)} {t(locale, 'dayShort')}</strong>
-      </li>
-      <li class="flex items-center justify-between gap-2">
-        <span style="color: var(--ink-muted)">{t(locale, 'timingRowReminders')}</span>
-        <strong class="tabular-nums">
-          {Number(switchCfg.reminder_count || 0)} × {Number(switchCfg.reminder_interval_days || 0)} {t(locale, 'dayShort')}
-        </strong>
-      </li>
-      <li class="flex items-center justify-between gap-2">
-        <span style="color: var(--ink-muted)">{t(locale, 'timingRowGrace')}</span>
-        <strong class="tabular-nums">{Number(switchCfg.grace_days || 0)} {t(locale, 'dayShort')}</strong>
-      </li>
-      {#if guardianCount > 0}
+    <div class="settings-row">
+      <ol class="space-y-3 text-sm">
         <li class="flex items-center justify-between gap-2">
-          <span style="color: var(--ink-muted)">{t(locale, 'timingRowGuardian')}</span>
-          <strong class="tabular-nums">{Number(switchCfg.guardian_wait_days || 0)} {t(locale, 'dayShort')}</strong>
+          <span style="color: var(--ink-muted)">{t(locale, 'timingRowCheckin')}</span>
+          <strong class="tabular-nums">{Number(switchCfg.check_in_interval_days || 0)} {t(locale, 'dayShort')}</strong>
         </li>
-      {/if}
-      <li class="flex items-center justify-between gap-2 border-t pt-2.5 font-bold" style="border-color: var(--border)">
-        <span>{t(locale, 'timingRowTotal')}</span>
-        <span class="tabular-nums" style="color: var(--accent)">
-          ~{totalDaysBeforeDelivery} {t(locale, 'daysWord')}
-        </span>
-      </li>
-    </ol>
-  </section>
+        <li class="flex items-center justify-between gap-2">
+          <span style="color: var(--ink-muted)">{t(locale, 'timingRowReminders')}</span>
+          <strong class="tabular-nums">
+            {Number(switchCfg.reminder_count || 0)} × {Number(switchCfg.reminder_interval_days || 0)} {t(locale, 'dayShort')}
+          </strong>
+        </li>
+        <li class="flex items-center justify-between gap-2">
+          <span style="color: var(--ink-muted)">{t(locale, 'timingRowGrace')}</span>
+          <strong class="tabular-nums">{Number(switchCfg.grace_days || 0)} {t(locale, 'dayShort')}</strong>
+        </li>
+        {#if guardianCount > 0}
+          <li class="flex items-center justify-between gap-2">
+            <span style="color: var(--ink-muted)">{t(locale, 'timingRowGuardian')}</span>
+            <strong class="tabular-nums">{Number(switchCfg.guardian_wait_days || 0)} {t(locale, 'dayShort')}</strong>
+          </li>
+        {/if}
+        <li class="flex items-center justify-between gap-2 border-t pt-3 font-semibold" style="border-color: var(--border)">
+          <span>{t(locale, 'timingRowTotal')}</span>
+          <span class="tabular-nums" style="color: var(--accent)">
+            ~{totalDaysBeforeDelivery} {t(locale, 'daysWord')}
+          </span>
+        </li>
+      </ol>
+    </div>
+  </aside>
 </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight, Cloud, Download, HardDrive, RefreshCw } from '@lucide/svelte';
+  import { Cloud, Download, HardDrive, RefreshCw } from '@lucide/svelte';
   import PasswordInput from '../../components/PasswordInput.svelte';
   import ToggleSwitch from '../../components/ToggleSwitch.svelte';
   import { apiFetch, formatTimestamp } from '../../lib/api';
@@ -21,16 +21,8 @@
     onOpenKit: () => void;
   } = $props();
 
+  let subTab = $state<'s3' | 'kit'>('s3');
   let s3Busy = $state(false);
-  let s3DetailsOpen = $state(false);
-  let initialized = $state(false);
-
-  $effect(() => {
-    if (!initialized) {
-      s3DetailsOpen = !s3.bucket;
-      if (s3.bucket) initialized = true;
-    }
-  });
 
   async function saveS3(e: SubmitEvent) {
     e.preventDefault();
@@ -55,7 +47,6 @@
       s3.access_key = '';
       s3.secret_key = '';
       toast.success(t(locale, 's3Saved'));
-      s3DetailsOpen = false;
       await onReload();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -105,118 +96,127 @@
   }
 </script>
 
-<div role="tabpanel" aria-labelledby="settings-tab-storage" class="space-y-5">
-  <!-- 1. Off-site encrypted backup (S3 / R2 / B2) -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <Cloud size={18} strokeWidth={1.85} />
-        </span>
-        <div class="min-w-0 space-y-0.5">
-          <h2 class="text-base font-semibold">{t(locale, 's3Title')}</h2>
-          <p class="text-sm" style="color: var(--ink-muted)">
-            {#if s3.bucket}
-              {s3.bucket}{s3.prefix ? `/${s3.prefix}` : ''} · {s3.region}
-            {:else}
-              {t(locale, 's3SectionDesc')}
-            {/if}
-          </p>
-          <p class="text-xs pt-0.5 tabular-nums" style="color: {s3.enabled && s3.bucket ? 'var(--safe)' : 'var(--ink-muted)'}">
-            {#if s3.enabled && s3.bucket}
-              {t(locale, 'active')}{s3.last_sync_at ? ` · ${t(locale, 's3LastSync')}: ${formatTimestamp(s3.last_sync_at, locale)}` : ''}
-            {:else if s3.bucket}
-              {t(locale, 'inactive')}
-            {:else}
-              {t(locale, 'notConfigured')}
-            {/if}
-          </p>
+<div role="tabpanel" aria-labelledby="settings-tab-storage" class="settings-panel">
+  <!-- Internal sub-tabs -->
+  <div role="tablist" aria-label={t(locale, 'tabStorage')} class="subtabs">
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 's3'}
+      onclick={() => (subTab = 's3')}
+    >
+      <Cloud size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 's3Title')}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === 'kit'}
+      onclick={() => (subTab = 'kit')}
+    >
+      <HardDrive size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'kitTitle')}</span>
+    </button>
+  </div>
+
+  {#if subTab === 's3'}
+    <form onsubmit={saveS3}>
+      <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+        <div class="space-y-0.5 max-w-2xl">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-base font-semibold">{t(locale, 's3Title')}</h2>
+            <span class="inline-flex items-center gap-1.5 text-xs tabular-nums" style="color: var(--ink-muted)">
+              <span class="status-dot {s3.enabled && s3.bucket ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+              <span>
+                {#if s3.enabled && s3.bucket}
+                  {t(locale, 'active')}{s3.last_sync_at ? ` · ${t(locale, 's3LastSync')}: ${formatTimestamp(s3.last_sync_at, locale)}` : ''}
+                {:else if s3.bucket}
+                  {t(locale, 'inactive')}
+                {:else}
+                  {t(locale, 'notConfigured')}
+                {/if}
+              </span>
+            </span>
+          </div>
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 's3Desc')}</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3 shrink-0">
+          {#if s3.enabled && s3.bucket}
+            <button type="button" class="btn btn-secondary btn-sm" disabled={s3Busy} onclick={syncS3Now}>
+              <RefreshCw size={15} strokeWidth={1.85} aria-hidden="true" />
+              <span>{t(locale, 's3SyncNow')}</span>
+            </button>
+          {/if}
+          <ToggleSwitch bind:checked={s3.enabled} label={t(locale, 'active')} />
         </div>
       </div>
 
-      {#if s3.enabled && s3.bucket}
-        <button type="button" class="btn btn-secondary btn-sm shrink-0" disabled={s3Busy} onclick={syncS3Now}>
-          <RefreshCw size={15} strokeWidth={1.85} aria-hidden="true" />
-          <span>{t(locale, 's3SyncNow')}</span>
-        </button>
+      {#if s3.last_error}
+        <div class="settings-row py-3" style="background-color: var(--danger-soft)">
+          <p class="text-xs font-medium" style="color: var(--danger)">{s3.last_error}</p>
+        </div>
       {/if}
-    </div>
 
-    {#if s3.last_error}
-      <p class="text-xs" style="color: var(--danger)">{s3.last_error}</p>
-    {/if}
-
-    <details class="disclosure" bind:open={s3DetailsOpen}>
-      <summary>
-        <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron" aria-hidden="true" />
-        <span>{s3DetailsOpen ? t(locale, 'hideConfigBtn') : s3.bucket ? t(locale, 'editConfigBtn') : t(locale, 'configureBtn')}</span>
-      </summary>
-      <form class="disclosure-body pt-4 space-y-4" onsubmit={saveS3}>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 's3Desc')}</p>
-
-        <ToggleSwitch bind:checked={s3.enabled} label={t(locale, 'active')} />
-
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div class="sm:col-span-2">
-            <label for="s3-ep" class="field-label">{t(locale, 's3Endpoint')}</label>
-            <input id="s3-ep" type="url" autocorrect="off" autocapitalize="none" placeholder="https://s3.amazonaws.com" bind:value={s3.endpoint} />
-          </div>
-          <div>
-            <label for="s3-reg" class="field-label">{t(locale, 's3Region')}</label>
-            <input id="s3-reg" type="text" autocorrect="off" autocapitalize="none" bind:value={s3.region} />
-          </div>
-          <div>
-            <label for="s3-bkt" class="field-label">{t(locale, 's3Bucket')}</label>
-            <input id="s3-bkt" type="text" autocorrect="off" autocapitalize="none" bind:value={s3.bucket} />
-          </div>
-          <div class="sm:col-span-2">
-            <label for="s3-pfx" class="field-label">{t(locale, 's3Prefix')}</label>
-            <input id="s3-pfx" type="text" autocorrect="off" autocapitalize="none" placeholder="lascito" bind:value={s3.prefix} />
-          </div>
-          <div>
-            <label for="s3-ak" class="field-label">
-              {t(locale, 's3AccessKey')} {s3.has_access_key ? `(${t(locale, 'smtpSavedPw')})` : ''}
-            </label>
-            <PasswordInput id="s3-ak" placeholder={s3.has_access_key ? '••••••••' : ''} {locale} bind:value={s3.access_key} />
-          </div>
-          <div>
-            <label for="s3-sk" class="field-label">
-              {t(locale, 's3SecretKey')} {s3.has_secret_key ? `(${t(locale, 'smtpSavedPw')})` : ''}
-            </label>
-            <PasswordInput id="s3-sk" placeholder={s3.has_secret_key ? '••••••••' : ''} {locale} bind:value={s3.secret_key} />
-          </div>
+      <div class="settings-row grid gap-4 md:grid-cols-2">
+        <div class="md:col-span-2">
+          <label for="s3-ep" class="field-label">{t(locale, 's3Endpoint')}</label>
+          <input id="s3-ep" type="url" autocorrect="off" autocapitalize="none" placeholder="https://s3.amazonaws.com" bind:value={s3.endpoint} />
         </div>
-
-        <div class="space-y-1.5 pt-1">
-          <ToggleSwitch bind:checked={s3.force_path_style} label={t(locale, 's3PathStyle')} />
-          <ToggleSwitch bind:checked={s3.sync_blobs} label={t(locale, 's3SyncBlobs')} />
-          <ToggleSwitch bind:checked={s3.sync_db_snapshots} label={t(locale, 's3SyncSnapshots')} />
+        <div>
+          <label for="s3-reg" class="field-label">{t(locale, 's3Region')}</label>
+          <input id="s3-reg" type="text" autocorrect="off" autocapitalize="none" bind:value={s3.region} />
         </div>
-
-        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 pt-2 border-t" style="border-color: var(--border)">
-          <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={s3Busy}>{t(locale, 'save')}</button>
-          <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={s3Busy} onclick={testS3}>{t(locale, 'smtpVerify')}</button>
+        <div>
+          <label for="s3-bkt" class="field-label">{t(locale, 's3Bucket')}</label>
+          <input id="s3-bkt" type="text" autocorrect="off" autocapitalize="none" bind:value={s3.bucket} />
         </div>
-      </form>
-    </details>
-  </section>
-
-  <!-- 2. Offline Emergency USB Kit -->
-  <section class="settings-section space-y-4">
-    <div class="flex flex-wrap items-start justify-between gap-4">
-      <div class="flex items-start gap-3 min-w-0 max-w-xl">
-        <span class="brand-mark w-10 h-10 rounded-xl shrink-0" aria-hidden="true">
-          <HardDrive size={18} strokeWidth={1.85} />
-        </span>
-        <div class="min-w-0 space-y-1">
-          <h2 class="text-base font-semibold">{t(locale, 'kitTitle')}</h2>
-          <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'kitDesc')}</p>
+        <div class="md:col-span-2">
+          <label for="s3-pfx" class="field-label">{t(locale, 's3Prefix')}</label>
+          <input id="s3-pfx" type="text" autocorrect="off" autocapitalize="none" placeholder="lascito" bind:value={s3.prefix} />
+        </div>
+        <div>
+          <label for="s3-ak" class="field-label">
+            {t(locale, 's3AccessKey')} {s3.has_access_key ? `(${t(locale, 'smtpSavedPw')})` : ''}
+          </label>
+          <PasswordInput id="s3-ak" placeholder={s3.has_access_key ? '••••••••' : ''} {locale} bind:value={s3.access_key} />
+        </div>
+        <div>
+          <label for="s3-sk" class="field-label">
+            {t(locale, 's3SecretKey')} {s3.has_secret_key ? `(${t(locale, 'smtpSavedPw')})` : ''}
+          </label>
+          <PasswordInput id="s3-sk" placeholder={s3.has_secret_key ? '••••••••' : ''} {locale} bind:value={s3.secret_key} />
         </div>
       </div>
-      <button type="button" class="btn btn-primary btn-sm w-full sm:w-auto shrink-0" onclick={onOpenKit}>
-        <Download size={16} strokeWidth={1.85} aria-hidden="true" />
+
+      <div class="settings-row grid gap-2 sm:grid-cols-3">
+        <ToggleSwitch bind:checked={s3.force_path_style} label={t(locale, 's3PathStyle')} />
+        <ToggleSwitch bind:checked={s3.sync_blobs} label={t(locale, 's3SyncBlobs')} />
+        <ToggleSwitch bind:checked={s3.sync_db_snapshots} label={t(locale, 's3SyncSnapshots')} />
+      </div>
+
+      <div class="settings-row flex flex-col sm:flex-row sm:flex-wrap gap-2.5 justify-end" style="background-color: var(--surface-elevated)">
+        <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={s3Busy} onclick={testS3}>
+          {t(locale, 'smtpVerify')}
+        </button>
+        <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={s3Busy}>
+          {t(locale, 'save')}
+        </button>
+      </div>
+    </form>
+  {:else}
+    <div class="settings-row flex flex-col md:flex-row md:items-center justify-between gap-6 py-8">
+      <div class="space-y-2 max-w-2xl">
+        <h2 class="text-lg font-semibold">{t(locale, 'kitTitle')}</h2>
+        <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'kitDesc')}</p>
+        <p class="text-xs leading-relaxed pt-1" style="color: var(--ink-muted)">{t(locale, 'kitSectionDesc')}</p>
+      </div>
+      <button type="button" class="btn btn-primary shrink-0 w-full md:w-auto" onclick={onOpenKit}>
+        <Download size={17} strokeWidth={1.85} aria-hidden="true" />
         <span>{t(locale, 'kitExportBtn')}</span>
       </button>
     </div>
-  </section>
+  {/if}
 </div>
