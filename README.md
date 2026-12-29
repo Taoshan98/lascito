@@ -18,14 +18,15 @@
   - **Tier 3 — Zero-Knowledge E2EE (`e2ee_passphrase` / `e2ee_invite_xwing`):** Browser-only encryption (`Argon2id` WASM + `XChaCha20-Poly1305`) or **Post-Quantum Hybrid `X-Wing` (`ML-KEM-768 + X25519`)** per-item key encapsulation generated via a recipient invite link. The server never sees plaintext or the DEK.
   - **Tier 4 — Threshold Multi-Custodian (`shamir_threshold`):** Client-side `GF(256)` Shamir `K`-of-`N` secret sharing (`2 <= K <= N <= 10`) with SHA-256 checksummed share cards and printable cut-out layout.
 - **Post-Quantum Ready (Day 1):** 256-bit symmetric encryption (`XChaCha20-Poly1305`), `HKDF-SHA256`, `Argon2id`, 256-bit random tokens (`SHA-256` hashed in DB), hybrid **X-Wing (`ML-KEM-768 + X25519`)** for asymmetric recipient invites, and versioned `LSCT` v1 blobs & `KeyEnvelope` JSON for crypto-agility.
-- **Composable Hybrid Envelopes:** Mix `letter` (sanitized Markdown), `managed_media` (64 KiB chunk-encrypted photos/PDFs/HD videos with constant-RAM streaming uploads, authenticated HTTP `Range` seeking, and streaming `.zip` download), and `external_ref` (instructions/links/copyable credentials for NAS, `ownCloud`, USB, or safe).
+- **Composable Hybrid Envelopes:** Mix `letter` (GitHub-style Markdown editor with tables, task lists, code blocks, callouts, and 6 localized guided templates), `managed_media` (64 KiB chunk-encrypted photos/PDFs/HD videos with constant-RAM streaming uploads, XHR progress & cancel, in-browser Audio/Video recording, authenticated HTTP `Range` seeking, and streaming `.zip` download), and `external_ref` (instructions/links/copyable credentials for NAS, `ownCloud`, USB, or safe).
 - **8-Language Localization:** Full UI, email templates, Telegram prompts, and notifications in Italiano, English, Español, 中文, Deutsch, Français, Português, and 日本語, with browser auto-detection and per-recipient/per-guardian language settings.
-- **Universal Multi-Channel Notifications + Apprise API:** Built-in **SMTP** (with outbox backoff & periodic health monitor) and **Telegram** (with 1-tap check-in button), plus pure-Rust native drivers for **ntfy** (with 1-tap `Actions` check-in header), **Gotify**, **Discord**, **Slack**, **Pushover**, **Webhook** (optional HMAC-SHA256 `X-Lascito-Signature`), and **Apprise API** — all testable before saving or enabling.
-- **Encrypted Off-Site Mirror & Offline Emergency USB Kit:**
+- **Universal Multi-Channel Notifications + Apprise API:** Built-in **SMTP** (with outbox backoff & periodic health monitor) and **Telegram** (dedicated long-polling for instant 1-tap check-in buttons + `/checkin`, `/status`, `/start` commands), plus pure-Rust native drivers for **ntfy** (with RFC 2047 UTF-8 titles and 1-tap `Actions` check-in header), **Gotify**, **Discord**, **Slack**, **Pushover**, **Webhook** (optional HMAC-SHA256 `X-Lascito-Signature`), and **Apprise API** — all testable before saving or enabling.
+- **Encrypted Off-Site Mirror, CLI Restore & Offline Emergency USB Kit:**
   - Pure-Rust **S3-compatible** mirror (`AWS S3`, `Cloudflare R2`, `Backblaze B2`, `MinIO`) using AWS SigV4 with multipart upload and optional daily `LSCT` v1 encrypted SQLite snapshots (`VACUUM INTO`).
-  - One-click **Offline Emergency USB Kit** streaming export (`.zip` with `README.txt`, `manifest.json`, encrypted `blobs/*.lsct`, and standalone zero-CDN `decrypt.html` supporting Tiers 1–4 offline — `master.key` is never exported).
-- **Anti-False-Positive Dead Man's Switch:** Deterministic UTC state machine (`DRAFT → ARMED → REMINDER_N → GRACE → GUARDIAN_PINGED → PAUSED_BY_GUARDIAN → DELIVERING → DELIVERED_LOCKED`), Telegram 1-tap check-in, Guardian pause (`15/30d` with max pause cap), per-recipient staggered delivery delays, and a **Heartbeat Clients Registry** that enforces an anti-zombie cap on passive automations (e.g., Home Assistant).
-- **Built-in Reliability & Safety:** Isolated **Dry-Run Simulation Mode** (code-enforced delivery to `owner.simulation_email` only), **Post-Delivery Read-Only Lock (`DELIVERED_LOCKED`)**, **Argon2id + 2FA TOTP** admin auth, CSRF protection, rate limiting, and append-only audit log.
+  - Built-in **`lascito restore`** disaster-recovery CLI to restore and integrity-check `vault.db` + all encrypted blobs (SHA-256 verified) directly from S3/R2/B2 or a local `.lsct` snapshot.
+  - One-click **Offline Emergency USB Kit** streaming export (`.zip` with `README.txt`, `manifest.json`, encrypted `blobs/*.lsct`, and standalone zero-CDN `decrypt.html` supporting Tiers 1–4 and GFM/callouts offline — `master.key` is never exported).
+- **Anti-False-Positive Dead Man's Switch:** Deterministic UTC state machine (`DRAFT → ARMED → REMINDER_N → GRACE → GUARDIAN_PINGED → PAUSED_BY_GUARDIAN → DELIVERING → DELIVERED_LOCKED`), **Vacation Mode** snooze (`+7/+15/+30d` or custom `1–60d`), opt-in **Periodic Guardian Check-in** (`90/180/365d`), Guardian pause (`15/30d` with max pause cap), per-recipient staggered delivery delays, and a **Heartbeat Clients Registry** enforcing an anti-zombie cap on passive automations.
+- **Modern Auth, UI & Observability:** Progressive **2-step OTP login**, **Passkeys / WebAuthn** (pure-Rust `passkey-auth` with `ml-dsa` PQC opt-in), **OIDC / SSO** (Authentik, Authelia, Pocket ID, Keycloak with PKCE `S256` & strict single-owner pinning), redesigned floating-sidebar UI with light/dark/system theme & toast feedback, optional Bearer-protected Prometheus **`/metrics`** (`LASCITO_METRICS_TOKEN`), **Dry-Run Simulation Mode**, **`DELIVERED_LOCKED`** guard, CSRF protection, rate limiting, and append-only audit log.
 
 ---
 
@@ -63,6 +64,29 @@ Or build locally with Compose:
 cp .env.example .env
 # Edit LASCITO_PUBLIC_URL and LASCITO_SECURE_COOKIES=true behind HTTPS
 docker compose up -d --build
+```
+
+### Disaster Recovery (`lascito restore`)
+
+Restore an encrypted database snapshot and mirrored blobs directly from S3/R2/B2/MinIO (pass credentials via environment variables to keep shell history clean):
+
+```bash
+S3_ACCESS_KEY=... S3_SECRET_KEY=... lascito restore \
+  --master-key /path/to/master.key \
+  --data-dir /path/to/data \
+  --s3-endpoint https://s3.example.com \
+  --s3-region us-east-1 \
+  --s3-bucket my-vault-backup \
+  --s3-path-style
+```
+
+Or decrypt a single local snapshot file:
+
+```bash
+lascito restore \
+  --master-key /path/to/master.key \
+  --snapshot-file vault-20261229-000000.lsct \
+  --out-db ./vault.db
 ```
 
 ---
