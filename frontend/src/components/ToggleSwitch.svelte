@@ -3,6 +3,7 @@
     checked = $bindable(false),
     label = '',
     hint = '',
+    ariaLabel = undefined,
     disabled = false,
     id = undefined,
     onchange = undefined,
@@ -10,6 +11,7 @@
     checked?: boolean;
     label?: string;
     hint?: string;
+    ariaLabel?: string;
     disabled?: boolean;
     id?: string;
     onchange?: (next: boolean) => void;
@@ -27,6 +29,7 @@
       role="switch"
       class="switch-input"
       aria-checked={checked}
+      aria-label={ariaLabel}
       {disabled}
       bind:checked
       onchange={() => onchange?.(checked)}

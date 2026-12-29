@@ -12,7 +12,6 @@
     Plane,
     Play,
     ShieldCheck,
-    TriangleAlert,
     UserCheck,
     Users,
     X,
@@ -166,10 +165,6 @@
     }
   }
 
-  function pillClass(tone: BadgeTone): string {
-    return `pill pill-${tone}`;
-  }
-
   let stateInfo = $derived(data ? formatSwitchState(data.state.state, locale) : null);
 
   let checklist = $derived.by(() => {
@@ -178,25 +173,21 @@
       {
         done: data.summary.recipients > 0,
         label: t(locale, 'stepAddRecipient'),
-        optional: false,
         href: '/recipients',
       },
       {
         done: data.summary.smtp_enabled,
         label: t(locale, 'stepConfigureEmail'),
-        optional: false,
         href: '/settings?tab=notifications',
       },
       {
         done: data.summary.guardians_enabled > 0,
         label: t(locale, 'stepAddGuardian'),
-        optional: true,
         href: '/settings?tab=guardians',
       },
       {
         done: totpEnabled,
         label: t(locale, 'stepEnable2fa'),
-        optional: true,
         href: '/settings?tab=security',
       },
     ];
@@ -254,10 +245,10 @@
     {#if isSnoozed && data.state.snoozed_until}
       <div
         class="card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
-        style="background-color: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 28%, transparent)"
+        style="background-color: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 26%, transparent)"
       >
         <div class="flex items-start gap-3 min-w-0">
-          <Plane size={20} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
+          <Plane size={19} strokeWidth={1.85} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
           <div class="space-y-0.5 min-w-0">
             <p class="text-sm font-semibold" style="color: var(--accent)">{t(locale, 'vacationBannerTitle')}</p>
             <p class="text-xs leading-relaxed" style="color: var(--ink-muted)">
@@ -272,222 +263,216 @@
       </div>
     {/if}
 
-    <div class="grid gap-6 {showChecklist ? 'xl:grid-cols-[minmax(0,1.45fr)_minmax(21rem,0.95fr)] items-start' : ''}">
-      <div class="space-y-6 min-w-0">
-        <!-- Hero Status Card -->
-        <section class="card p-5 sm:p-7 space-y-6">
-          <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-5">
-            <div class="space-y-3 max-w-xl">
-              <span class={pillClass(stateInfo.tone)}>
-                {#if stateInfo.tone === 'safe'}
-                  <CircleCheck size={14} strokeWidth={2.2} aria-hidden="true" />
-                {:else if stateInfo.tone === 'warn'}
-                  <TriangleAlert size={14} strokeWidth={2.2} aria-hidden="true" />
-                {:else if stateInfo.tone === 'danger'}
-                  <Lock size={14} strokeWidth={2.2} aria-hidden="true" />
-                {:else if stateInfo.tone === 'accent'}
-                  <Pause size={14} strokeWidth={2.2} aria-hidden="true" />
-                {:else}
-                  <Clock size={14} strokeWidth={2.2} aria-hidden="true" />
-                {/if}
-                <span>{stateInfo.label}</span>
-              </span>
-              <h2 class="text-xl sm:text-2xl font-bold leading-snug">
-                {#if data.state.state === 'DRAFT'}
-                  {t(locale, 'readyWhenYouAre')}
-                {:else}
-                  {formatCountdown(data.state.next_transition_at, data.server_time_utc, locale)}
-                {/if}
-              </h2>
-              <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{stateInfo.description}</p>
-            </div>
+    <!-- Full-Width Hero Sanctuary Card -->
+    <section class="settings-panel">
+      <div class="settings-row lg:grid lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center gap-6 space-y-5 lg:space-y-0">
+        <div class="space-y-2.5 max-w-2xl">
+          <div class="inline-flex items-center gap-2 text-xs font-semibold" style="color: var(--ink-muted)">
+            <span class="status-dot status-dot-{stateInfo.tone}" aria-hidden="true"></span>
+            <span>{stateInfo.label}</span>
+          </div>
+          <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight leading-snug">
+            {#if data.state.state === 'DRAFT'}
+              {t(locale, 'readyWhenYouAre')}
+            {:else}
+              {formatCountdown(data.state.next_transition_at, data.server_time_utc, locale)}
+            {/if}
+          </h2>
+          <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{stateInfo.description}</p>
+        </div>
 
-            {#if data.state.state !== 'DRAFT' && data.state.next_transition_at}
-              <div class="card-muted sm:text-right shrink-0 space-y-1">
-                <div class="inline-flex items-center gap-1.5 text-xs font-medium" style="color: var(--ink-muted)">
-                  <CalendarClock size={14} strokeWidth={1.8} aria-hidden="true" />
-                  <span>{t(locale, 'nextDeadline')}</span>
-                </div>
-                <p class="text-base font-bold tabular-nums">{formatTimestamp(data.state.next_transition_at, locale)}</p>
+        {#if data.state.state !== 'DELIVERED_LOCKED'}
+          <div class="flex flex-col sm:flex-row sm:flex-wrap lg:flex-col gap-2.5 shrink-0 lg:min-w-[14rem]">
+            {#if data.state.state === 'DRAFT'}
+              <button
+                type="button"
+                class="btn btn-primary w-full"
+                disabled={busy}
+                onclick={() => action('/switch/arm', t(locale, 'switchArmed'))}
+              >
+                <ShieldCheck size={17} strokeWidth={1.85} aria-hidden="true" />
+                <span>{t(locale, 'armSwitch')}</span>
+              </button>
+              <button type="button" class="btn btn-secondary w-full" onclick={() => navigate('/simulation')}>
+                <Play size={15} strokeWidth={1.85} aria-hidden="true" />
+                <span>{t(locale, 'navSimulation')}</span>
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn btn-primary w-full"
+                disabled={busy}
+                onclick={() => action('/switch/checkin', t(locale, 'checkinSaved'))}
+              >
+                <CircleCheck size={17} strokeWidth={1.85} aria-hidden="true" />
+                <span>{t(locale, 'checkinNow')}</span>
+              </button>
+              <div class="grid grid-cols-2 gap-2">
+                {#if data.state.state === 'ARMED' || data.state.state.startsWith('REMINDER')}
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm w-full"
+                    disabled={busy}
+                    onclick={openVacationModal}
+                  >
+                    <Plane size={14} strokeWidth={1.85} aria-hidden="true" />
+                    <span>{t(locale, 'vacationBtn')}</span>
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm w-full"
+                  disabled={busy}
+                  onclick={() => action('/switch/disarm', t(locale, 'switchPaused'))}
+                >
+                  <Pause size={14} strokeWidth={1.85} aria-hidden="true" />
+                  <span>{t(locale, 'disarmSwitch')}</span>
+                </button>
               </div>
             {/if}
           </div>
-
-          <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-4 pt-5 border-t" style="border-color: var(--border)">
-            <div class="inline-flex items-center gap-2 text-sm" style="color: var(--ink-muted)">
-              <Clock size={15} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
-              <span>
-                {t(locale, 'lastCheckin')}:
-                <strong class="font-semibold" style="color: var(--ink)">
-                  {data.state.last_active_checkin_at
-                    ? formatTimestamp(data.state.last_active_checkin_at, locale)
-                    : t(locale, 'noCheckinYet')}
-                </strong>
-              </span>
-            </div>
-
-            {#if data.state.state !== 'DELIVERED_LOCKED'}
-              <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5">
-                {#if data.state.state === 'DRAFT'}
-                  <button
-                    type="button"
-                    class="btn btn-primary w-full sm:w-auto"
-                    disabled={busy}
-                    onclick={() => action('/switch/arm', t(locale, 'switchArmed'))}
-                  >
-                    <ShieldCheck size={18} strokeWidth={1.9} aria-hidden="true" />
-                    <span>{t(locale, 'armSwitch')}</span>
-                  </button>
-                  <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => navigate('/simulation')}>
-                    <Play size={16} strokeWidth={1.9} aria-hidden="true" />
-                    <span>{t(locale, 'navSimulation')}</span>
-                  </button>
-                {:else}
-                  <button
-                    type="button"
-                    class="btn btn-safe w-full sm:w-auto"
-                    disabled={busy}
-                    onclick={() => action('/switch/checkin', t(locale, 'checkinSaved'))}
-                  >
-                    <CircleCheck size={18} strokeWidth={1.9} aria-hidden="true" />
-                    <span>{t(locale, 'checkinNow')}</span>
-                  </button>
-                  {#if data.state.state === 'ARMED' || data.state.state.startsWith('REMINDER')}
-                    <button
-                      type="button"
-                      class="btn btn-secondary w-full sm:w-auto"
-                      disabled={busy}
-                      onclick={openVacationModal}
-                    >
-                      <Plane size={16} strokeWidth={1.9} aria-hidden="true" />
-                      <span>{t(locale, 'vacationBtn')}</span>
-                    </button>
-                  {/if}
-                  <button
-                    type="button"
-                    class="btn btn-secondary w-full sm:w-auto"
-                    disabled={busy}
-                    onclick={() => action('/switch/disarm', t(locale, 'switchPaused'))}
-                  >
-                    <Pause size={16} strokeWidth={1.9} aria-hidden="true" />
-                    <span>{t(locale, 'disarmSwitch')}</span>
-                  </button>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        </section>
-
-        <!-- Compact Quick Summary Cards -->
-        <section class="grid grid-cols-2 {showChecklist ? 'sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4' : 'lg:grid-cols-4'} gap-3 sm:gap-4">
-          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/recipients')}>
-            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
-              <span class="text-xs font-semibold">{t(locale, 'recipientsLabel')}</span>
-              <Users size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
-            </div>
-            <p class="text-2xl font-bold tabular-nums">{data.summary.recipients}</p>
-          </button>
-
-          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/settings?tab=guardians')}>
-            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
-              <span class="text-xs font-semibold">{t(locale, 'guardiansLabel')}</span>
-              <UserCheck size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
-            </div>
-            <p class="text-2xl font-bold tabular-nums">{data.summary.guardians_enabled}</p>
-          </button>
-
-          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/settings?tab=notifications')}>
-            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
-              <span class="text-xs font-semibold">{t(locale, 'emailStatusLabel')}</span>
-              <Mail size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
-            </div>
-            <div>
-              <span class={pillClass(emailStatus.tone)}>{emailStatus.label}</span>
-            </div>
-          </button>
-
-          <button type="button" class="card-interactive text-left space-y-2.5" onclick={() => navigate('/settings?tab=notifications')}>
-            <div class="flex items-center justify-between gap-2" style="color: var(--ink-muted)">
-              <span class="text-xs font-semibold">{t(locale, 'telegramLabel')}</span>
-              <MessageCircle size={16} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
-            </div>
-            <div>
-              <span class={pillClass(data.summary.telegram_enabled ? 'safe' : 'neutral')}>
-                {data.summary.telegram_enabled ? t(locale, 'active') : t(locale, 'inactive')}
-              </span>
-            </div>
-          </button>
-        </section>
+        {/if}
       </div>
 
-      <!-- Guided Setup Checklist -->
-      {#if showChecklist}
-        <section class="card p-5 sm:p-6 space-y-4 xl:sticky xl:top-8">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 class="text-lg font-bold">{t(locale, 'gettingStarted')}</h2>
-              <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'gettingStartedHint')}</p>
-            </div>
-            <span class="pill pill-accent tabular-nums">{completedCount} / {checklist.length}</span>
-          </div>
+      <div
+        class="settings-row py-4 flex flex-wrap items-center justify-between gap-x-8 gap-y-2 text-xs"
+        style="background-color: var(--surface-elevated); color: var(--ink-muted)"
+      >
+        <span class="inline-flex items-center gap-2">
+          <Clock size={14} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+          <span>
+            {t(locale, 'lastCheckin')}:
+            <strong class="font-semibold tabular-nums" style="color: var(--ink)">
+              {data.state.last_active_checkin_at
+                ? formatTimestamp(data.state.last_active_checkin_at, locale)
+                : t(locale, 'noCheckinYet')}
+            </strong>
+          </span>
+        </span>
 
-          <div class="h-1.5 w-full rounded-full overflow-hidden" style="background-color: var(--card-muted)">
+        {#if data.state.state !== 'DRAFT' && data.state.next_transition_at}
+          <span class="inline-flex items-center gap-2">
+            <CalendarClock size={14} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+            <span>
+              {t(locale, 'nextDeadline')}:
+              <strong class="font-semibold tabular-nums" style="color: var(--ink)">
+                {formatTimestamp(data.state.next_transition_at, locale)}
+              </strong>
+            </span>
+          </span>
+        {/if}
+      </div>
+    </section>
+
+    <!-- Uniform 4-Column Status Strip -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <button type="button" class="card-interactive p-5 text-left space-y-2" onclick={() => navigate('/recipients')}>
+        <div class="flex items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted)">
+          <span>{t(locale, 'recipientsLabel')}</span>
+          <Users size={15} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+        </div>
+        <p class="text-xl font-semibold tabular-nums">{data.summary.recipients}</p>
+      </button>
+
+      <button type="button" class="card-interactive p-5 text-left space-y-2" onclick={() => navigate('/settings?tab=guardians')}>
+        <div class="flex items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted)">
+          <span>{t(locale, 'guardiansLabel')}</span>
+          <UserCheck size={15} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+        </div>
+        <p class="text-xl font-semibold tabular-nums">{data.summary.guardians_enabled}</p>
+      </button>
+
+      <button type="button" class="card-interactive p-5 text-left space-y-2" onclick={() => navigate('/settings?tab=notifications')}>
+        <div class="flex items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted)">
+          <span>{t(locale, 'emailStatusLabel')}</span>
+          <Mail size={15} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+        </div>
+        <p class="text-base font-semibold inline-flex items-center gap-2">
+          <span class="status-dot status-dot-{emailStatus.tone}" aria-hidden="true"></span>
+          <span>{emailStatus.label}</span>
+        </p>
+      </button>
+
+      <button type="button" class="card-interactive p-5 text-left space-y-2" onclick={() => navigate('/settings?tab=notifications')}>
+        <div class="flex items-center justify-between gap-2 text-xs font-medium" style="color: var(--ink-muted)">
+          <span>{t(locale, 'telegramLabel')}</span>
+          <MessageCircle size={15} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+        </div>
+        <p class="text-base font-semibold inline-flex items-center gap-2">
+          <span class="status-dot {data.summary.telegram_enabled ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
+          <span>{data.summary.telegram_enabled ? t(locale, 'active') : t(locale, 'inactive')}</span>
+        </p>
+      </button>
+    </section>
+
+    <!-- Full-Width Guided Checklist (balanced 2 columns on desktop) -->
+    {#if showChecklist}
+      <section class="settings-panel">
+        <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+          <div class="space-y-0.5">
+            <h2 class="text-base font-semibold">{t(locale, 'gettingStarted')}</h2>
+            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'gettingStartedHint')}</p>
+          </div>
+          <div class="flex items-center gap-4">
+            <span class="text-xs font-semibold tabular-nums" style="color: var(--ink-muted)">
+              {completedCount} / {checklist.length}
+            </span>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              onclick={() => navigate('/simulation')}
+            >
+              <Play size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>{t(locale, 'navSimulation')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="px-6">
+          <div class="h-1 w-full rounded-full overflow-hidden" style="background-color: var(--card-muted)">
             <div
               class="h-full rounded-full transition-all duration-300"
               style="width: {(completedCount / checklist.length) * 100}%; background-color: var(--accent)"
             ></div>
           </div>
+        </div>
 
-          <div class="divide-y" style="border-color: var(--border)">
-            {#each checklist as step}
-              <button
-                type="button"
-                class="w-full flex items-center justify-between gap-3 py-3.5 px-2 -mx-2 rounded-xl text-left cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--card-muted)]"
-                onclick={() => navigate(step.href)}
-              >
-                <span class="flex items-center gap-3 min-w-0">
-                  {#if step.done}
-                    <span
-                      class="inline-flex h-6 w-6 items-center justify-center rounded-full shrink-0"
-                      style="background-color: var(--safe-soft); color: var(--safe)"
-                      aria-hidden="true"
-                    >
-                      <CircleCheck size={16} strokeWidth={2.2} />
-                    </span>
-                  {:else}
-                    <span
-                      class="inline-flex h-6 w-6 rounded-full border-2 shrink-0"
-                      style="border-color: var(--border-strong)"
-                      aria-hidden="true"
-                    ></span>
-                  {/if}
-                  <span
-                    class="text-sm font-medium"
-                    style="color: {step.done ? 'var(--ink-muted)' : 'var(--ink)'}; text-decoration: {step.done ? 'line-through' : 'none'}"
-                  >
-                    {step.label}
-                  </span>
-                </span>
-                <ChevronRight size={16} strokeWidth={1.8} style="color: var(--ink-muted)" class="shrink-0" aria-hidden="true" />
-              </button>
-            {/each}
-          </div>
-
-          <div class="pt-1">
+        <div class="settings-row grid sm:grid-cols-2 gap-x-8 gap-y-1">
+          {#each checklist as step}
             <button
               type="button"
-              class="btn btn-ghost btn-sm -ml-2"
-              style="color: var(--accent)"
-              onclick={() => navigate('/simulation')}
+              class="w-full flex items-center justify-between gap-3 py-3 px-2.5 -mx-2.5 rounded-xl text-left cursor-pointer bg-transparent border-0 transition-colors hover:bg-[var(--card-muted)]"
+              onclick={() => navigate(step.href)}
             >
-              <Play size={15} strokeWidth={1.9} aria-hidden="true" />
-              <span class="whitespace-normal text-left">{t(locale, 'trySimulationLink')}</span>
-              <ChevronRight size={15} strokeWidth={2} class="shrink-0" aria-hidden="true" />
+              <span class="flex items-center gap-3 min-w-0">
+                {#if step.done}
+                  <span
+                    class="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
+                    style="background-color: var(--safe-soft); color: var(--safe)"
+                    aria-hidden="true"
+                  >
+                    <CircleCheck size={14} strokeWidth={2.2} />
+                  </span>
+                {:else}
+                  <span
+                    class="inline-flex h-5 w-5 rounded-full border-2 shrink-0"
+                    style="border-color: var(--border-strong)"
+                    aria-hidden="true"
+                  ></span>
+                {/if}
+                <span
+                  class="text-sm font-medium"
+                  style="color: {step.done ? 'var(--ink-muted)' : 'var(--ink)'}; text-decoration: {step.done ? 'line-through' : 'none'}"
+                >
+                  {step.label}
+                </span>
+              </span>
+              <ChevronRight size={15} strokeWidth={1.8} style="color: var(--ink-muted)" class="shrink-0" aria-hidden="true" />
             </button>
-          </div>
-        </section>
-      {/if}
-    </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
   {/if}
 </div>
 
