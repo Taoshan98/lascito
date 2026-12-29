@@ -39,7 +39,7 @@
     onError: (msg: string) => void;
   } = $props();
 
-  let subTab = $state<'access' | 'passkeys' | 'oidc'>('access');
+  let subTab = $state<'password' | '2fa' | 'passkeys' | 'oidc'>('password');
 
   // Password change
   let curPassword = $state('');
@@ -286,11 +286,21 @@
       type="button"
       role="tab"
       class="subtab-btn"
-      aria-selected={subTab === 'access'}
-      onclick={() => (subTab = 'access')}
+      aria-selected={subTab === 'password'}
+      onclick={() => (subTab = 'password')}
     >
       <Lock size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'secSubTabAccess')}</span>
+      <span>{t(locale, 'subTabPassword')}</span>
+    </button>
+    <button
+      type="button"
+      role="tab"
+      class="subtab-btn"
+      aria-selected={subTab === '2fa'}
+      onclick={() => (subTab = '2fa')}
+    >
+      <ShieldCheck size={15} strokeWidth={1.8} aria-hidden="true" />
+      <span>{t(locale, 'subTab2fa')}</span>
     </button>
     <button
       type="button"
@@ -300,7 +310,7 @@
       onclick={() => (subTab = 'passkeys')}
     >
       <KeyRound size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'passkeysTitle')}</span>
+      <span>{t(locale, 'subTabPasskeys')}</span>
     </button>
     <button
       type="button"
@@ -310,14 +320,51 @@
       onclick={() => (subTab = 'oidc')}
     >
       <ShieldCheck size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'oidcTitle')}</span>
+      <span>{t(locale, 'subTabSso')}</span>
     </button>
   </div>
 
-  <!-- Sub-tab 1: 2FA + Password -->
-  {#if subTab === 'access'}
-    <div class="settings-row flex flex-wrap items-start justify-between gap-4">
-      <div class="space-y-1 max-w-2xl">
+  <!-- Sub-tab 1: Password -->
+  {#if subTab === 'password'}
+    <form onsubmit={submitChangePassword}>
+      <div class="settings-row space-y-0.5">
+        <h2 class="text-base font-semibold">{t(locale, 'changePasswordTitle')}</h2>
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passwordSectionDesc')}</p>
+      </div>
+
+      <div class="settings-row space-y-4">
+        {#if pwError}
+          <AlertBanner kind="error" message={pwError} {locale} onDismiss={() => (pwError = '')} />
+        {/if}
+
+        <div class="grid gap-4 md:grid-cols-3 items-start">
+          <div>
+            <label for="cp-cur" class="field-label">{t(locale, 'currentPassword')}</label>
+            <PasswordInput id="cp-cur" autocomplete="current-password" required {locale} bind:value={curPassword} />
+          </div>
+          <div>
+            <label for="cp-new" class="field-label">{t(locale, 'newPassword')}</label>
+            <PasswordInput id="cp-new" autocomplete="new-password" minlength={10} required ariaDescribedby="cp-hint" {locale} bind:value={newPassword} />
+            <span id="cp-hint" class="field-hint">{t(locale, 'passwordHint')}</span>
+          </div>
+          <div>
+            <label for="cp-conf" class="field-label">{t(locale, 'confirmPassword')}</label>
+            <PasswordInput id="cp-conf" autocomplete="new-password" minlength={10} required {locale} bind:value={confirmPassword} />
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-row flex justify-end" style="background-color: var(--surface-elevated)">
+        <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={pwBusy}>
+          {pwBusy ? t(locale, 'saving') : t(locale, 'save')}
+        </button>
+      </div>
+    </form>
+
+  <!-- Sub-tab 2: 2FA -->
+  {:else if subTab === '2fa'}
+    <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+      <div class="space-y-0.5 max-w-2xl">
         <div class="flex flex-wrap items-center gap-2.5">
           <h2 class="text-base font-semibold">{t(locale, 'twoFactorTitle')}</h2>
           <span class="inline-flex items-center gap-1.5 text-xs" style="color: {owner?.totp_enabled ? 'var(--safe)' : 'var(--warn)'}">
@@ -326,76 +373,39 @@
           </span>
         </div>
         <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'twoFactorDesc')}</p>
-        {#if owner?.totp_enabled}
-          <p class="text-xs pt-0.5" style="color: var(--ink-muted)">
-            {t(locale, 'recoveryCodesLeft')}:
-            <strong class="tabular-nums" style="color: var(--ink)">{owner.recovery_codes_remaining}</strong>
-          </p>
-        {/if}
-      </div>
-
-      <div class="flex flex-wrap gap-2 shrink-0">
-        <button type="button" class="btn btn-primary btn-sm" onclick={beginTotp}>
-          {owner?.totp_enabled ? t(locale, 'regen2fa') : t(locale, 'setup2fa')}
-        </button>
-        {#if owner?.totp_enabled}
-          <button type="button" class="btn btn-danger-soft btn-sm" onclick={() => { disableError = ''; disableDialog?.showModal(); }}>
-            {t(locale, 'disable2fa')}
-          </button>
-        {/if}
       </div>
     </div>
 
-    <form class="settings-row space-y-5" onsubmit={submitChangePassword}>
-      <div class="space-y-0.5">
-        <h2 class="text-base font-semibold">{t(locale, 'changePasswordTitle')}</h2>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passwordSectionDesc')}</p>
-      </div>
-
-      {#if pwError}
-        <AlertBanner kind="error" message={pwError} {locale} onDismiss={() => (pwError = '')} />
+    <div class="settings-row space-y-2">
+      <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'totpSectionDesc')}</p>
+      {#if owner?.totp_enabled}
+        <p class="text-sm">
+          <span style="color: var(--ink-muted)">{t(locale, 'recoveryCodesLeft')}:</span>
+          <strong class="tabular-nums ml-1">{owner.recovery_codes_remaining}</strong>
+        </p>
       {/if}
+    </div>
 
-      <div class="grid gap-4 md:grid-cols-3 items-start">
-        <div>
-          <label for="cp-cur" class="field-label">{t(locale, 'currentPassword')}</label>
-          <PasswordInput id="cp-cur" autocomplete="current-password" required {locale} bind:value={curPassword} />
-        </div>
-        <div>
-          <label for="cp-new" class="field-label">{t(locale, 'newPassword')}</label>
-          <PasswordInput id="cp-new" autocomplete="new-password" minlength={10} required ariaDescribedby="cp-hint" {locale} bind:value={newPassword} />
-          <span id="cp-hint" class="field-hint">{t(locale, 'passwordHint')}</span>
-        </div>
-        <div>
-          <label for="cp-conf" class="field-label">{t(locale, 'confirmPassword')}</label>
-          <PasswordInput id="cp-conf" autocomplete="new-password" minlength={10} required {locale} bind:value={confirmPassword} />
-        </div>
-      </div>
-
-      <div class="flex justify-end">
-        <button type="submit" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={pwBusy}>
-          {pwBusy ? t(locale, 'saving') : t(locale, 'changePasswordTitle')}
-        </button>
-      </div>
-    </form>
-
-  <!-- Sub-tab 2: Passkeys -->
-  {:else if subTab === 'passkeys'}
-    <div class="settings-row flex flex-wrap items-center justify-between gap-4">
-      <div class="space-y-0.5 max-w-2xl">
-        <h2 class="text-base font-semibold">{t(locale, 'passkeysTitle')}</h2>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passkeysDesc')}</p>
-      </div>
-      {#if passkeysSupported}
+    <div class="settings-row flex flex-col sm:flex-row sm:flex-wrap gap-2.5 justify-end" style="background-color: var(--surface-elevated)">
+      {#if owner?.totp_enabled}
         <button
           type="button"
-          class="btn btn-primary btn-sm shrink-0"
-          onclick={() => { passkeyError = ''; newPasskeyName = ''; passkeyDialog?.showModal(); }}
+          class="btn btn-danger-soft btn-sm w-full sm:w-auto"
+          onclick={() => { disableError = ''; disableDialog?.showModal(); }}
         >
-          <Plus size={15} strokeWidth={2} aria-hidden="true" />
-          <span>{t(locale, 'passkeyAddBtn')}</span>
+          {t(locale, 'disable2fa')}
         </button>
       {/if}
+      <button type="button" class="btn btn-primary btn-sm w-full sm:w-auto" onclick={beginTotp}>
+        {owner?.totp_enabled ? t(locale, 'regen2fa') : t(locale, 'setup2fa')}
+      </button>
+    </div>
+
+  <!-- Sub-tab 3: Passkeys -->
+  {:else if subTab === 'passkeys'}
+    <div class="settings-row space-y-0.5">
+      <h2 class="text-base font-semibold">{t(locale, 'passkeysTitle')}</h2>
+      <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'passkeysDesc')}</p>
     </div>
 
     <div class="settings-row">
@@ -427,6 +437,19 @@
         </div>
       {/if}
     </div>
+
+    {#if passkeysSupported}
+      <div class="settings-row flex justify-end" style="background-color: var(--surface-elevated)">
+        <button
+          type="button"
+          class="btn btn-primary btn-sm w-full sm:w-auto"
+          onclick={() => { passkeyError = ''; newPasskeyName = ''; passkeyDialog?.showModal(); }}
+        >
+          <Plus size={15} strokeWidth={2} aria-hidden="true" />
+          <span>{t(locale, 'passkeyAddBtn')}</span>
+        </button>
+      </div>
+    {/if}
 
   <!-- Sub-tab 3: OIDC / SSO -->
   {:else}

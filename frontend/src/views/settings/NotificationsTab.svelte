@@ -375,7 +375,7 @@
       onclick={() => (subTab = 'smtp')}
     >
       <Mail size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'smtpTitle')}</span>
+      <span>{t(locale, 'subTabEmail')}</span>
     </button>
     <button
       type="button"
@@ -385,7 +385,7 @@
       onclick={() => (subTab = 'telegram')}
     >
       <MessageCircle size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'telegramTitle')}</span>
+      <span>{t(locale, 'telegramLabel')}</span>
     </button>
     <button
       type="button"
@@ -395,7 +395,7 @@
       onclick={() => (subTab = 'channels')}
     >
       <Send size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'channelsTitle')}</span>
+      <span>{t(locale, 'subTabChannels')}</span>
     </button>
   </div>
 
@@ -527,9 +527,9 @@
   <!-- Sub-tab 3: More channels & Apprise -->
   {:else}
     <div class="settings-row flex flex-wrap items-center justify-between gap-4">
-      <div class="space-y-0.5 min-w-0 max-w-2xl">
-        <h2 class="text-base font-semibold">{t(locale, 'channelsTitle')}</h2>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'channelsDesc')}</p>
+      <div class="space-y-0.5 min-w-0">
+        <h2 class="text-base font-semibold">{t(locale, 'subTabChannels')}</h2>
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'channelsShortDesc')}</p>
       </div>
       <button type="button" class="btn btn-primary btn-sm w-full sm:w-auto shrink-0" onclick={openNewChannel}>
         <Plus size={16} strokeWidth={2} aria-hidden="true" />

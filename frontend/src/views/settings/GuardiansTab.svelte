@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CalendarCheck, MessageCircle, Plus, Send, Trash2, Users, X } from '@lucide/svelte';
+  import { CalendarCheck, MessageCircle, Plus, Search, Send, Trash2, Users, X } from '@lucide/svelte';
   import ToggleSwitch from '../../components/ToggleSwitch.svelte';
   import { apiFetch, formatTimestamp } from '../../lib/api';
   import { closeDialog, modalDialog } from '../../lib/dialog';
@@ -23,6 +23,14 @@
   } = $props();
 
   let subTab = $state<'list' | 'verify'>('list');
+  let query = $state('');
+  let filteredGuardians = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return guardians;
+    return guardians.filter(
+      (g) => g.name.toLowerCase().includes(q) || g.email.toLowerCase().includes(q),
+    );
+  });
   let addDialog: HTMLDialogElement | undefined = $state();
   let gName = $state('');
   let gEmail = $state('');
@@ -129,7 +137,7 @@
       onclick={() => (subTab = 'list')}
     >
       <Users size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'guardiansSubTabList')}</span>
+      <span>{t(locale, 'subTabList')}</span>
     </button>
     <button
       type="button"
@@ -139,7 +147,7 @@
       onclick={() => (subTab = 'verify')}
     >
       <CalendarCheck size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'guardiansSubTabVerify')}</span>
+      <span>{t(locale, 'subTabVerify')}</span>
     </button>
   </div>
 
@@ -155,12 +163,28 @@
       </button>
     </div>
 
-    <div class="settings-row">
+    <div class="settings-row space-y-4">
+      {#if guardians.length > 0}
+        <div class="filter-bar">
+          <div class="search-input-wrap">
+            <Search size={15} strokeWidth={1.85} class="search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              placeholder={t(locale, 'searchPlaceholder')}
+              aria-label={t(locale, 'searchPlaceholder')}
+              bind:value={query}
+            />
+          </div>
+        </div>
+      {/if}
+
       {#if guardians.length === 0}
         <p class="text-sm py-8 text-center" style="color: var(--ink-muted)">{t(locale, 'noGuardians')}</p>
+      {:else if filteredGuardians.length === 0}
+        <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noFilterMatches')}</p>
       {:else}
         <div class="divide-y" style="border-color: var(--border)">
-          {#each guardians as g}
+          {#each filteredGuardians as g (g.id)}
             <div class="py-4 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-4">
               <div class="flex items-center gap-3.5 min-w-0">
                 <span class="avatar w-10 h-10 text-sm" aria-hidden="true">{initials(g.name)}</span>

@@ -291,7 +291,7 @@
       labelKey: 'settingsGroupGeneral',
       items: [
         { id: 'timing', label: t(locale, 'tabTiming'), icon: Clock },
-        { id: 'guardians', label: t(locale, 'tabGuardians'), icon: UserCheck },
+        { id: 'guardians', label: t(locale, 'tabLabelContacts'), icon: UserCheck },
         { id: 'profile', label: t(locale, 'tabProfile'), icon: User },
       ],
     },
@@ -299,7 +299,7 @@
       labelKey: 'settingsGroupChannels',
       items: [
         { id: 'notifications', label: t(locale, 'tabNotifications'), icon: Bell },
-        { id: 'storage', label: t(locale, 'tabStorage'), icon: HardDrive },
+        { id: 'storage', label: t(locale, 'tabLabelBackup'), icon: HardDrive },
       ],
     },
     {

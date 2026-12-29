@@ -107,7 +107,7 @@
       onclick={() => (subTab = 's3')}
     >
       <Cloud size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 's3Title')}</span>
+      <span>{t(locale, 'subTabCloudS3')}</span>
     </button>
     <button
       type="button"
@@ -117,7 +117,7 @@
       onclick={() => (subTab = 'kit')}
     >
       <HardDrive size={15} strokeWidth={1.8} aria-hidden="true" />
-      <span>{t(locale, 'kitTitle')}</span>
+      <span>{t(locale, 'subTabUsbKit')}</span>
     </button>
   </div>
 

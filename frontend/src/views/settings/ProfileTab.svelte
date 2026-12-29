@@ -70,11 +70,25 @@
 <div role="tabpanel" aria-labelledby="settings-tab-profile">
   <form class="settings-panel" onsubmit={submitProfile}>
     <!-- Identity header -->
-    <div class="settings-row flex items-center gap-4">
-      <span class="avatar w-12 h-12 text-base" aria-hidden="true">{initials(owner?.username ?? 'U')}</span>
-      <div class="min-w-0">
-        <h2 class="text-lg font-semibold truncate">{owner?.username ?? t(locale, 'profileTitle')}</h2>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'profileDesc')}</p>
+    <div class="settings-row flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-4 min-w-0">
+        <span class="avatar w-12 h-12 text-base" aria-hidden="true">{initials(owner?.username ?? 'U')}</span>
+        <div class="min-w-0">
+          <h2 class="text-lg font-semibold truncate">{owner?.username ?? t(locale, 'profileTitle')}</h2>
+          <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'profileDesc')}</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs" style="color: var(--ink-muted)">
+        <span class="inline-flex items-center gap-1.5">
+          <span class="status-dot {owner?.totp_enabled ? 'status-dot-safe' : 'status-dot-warn'}" aria-hidden="true"></span>
+          <span>2FA: <strong style="color: var(--ink)">{owner?.totp_enabled ? t(locale, 'twoFactorEnabled') : t(locale, 'twoFactorDisabled')}</strong></span>
+        </span>
+        {#if owner?.totp_enabled}
+          <span>
+            {t(locale, 'recoveryCodesLeft')}: <strong class="tabular-nums" style="color: var(--ink)">{owner.recovery_codes_remaining}</strong>
+          </span>
+        {/if}
       </div>
     </div>
 
@@ -105,12 +119,6 @@
           <span class="field-hint">{t(locale, 'languageHint')}</span>
         </div>
       </div>
-
-      <div class="flex justify-end pt-2">
-        <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
-          {busy ? t(locale, 'saving') : t(locale, 'save')}
-        </button>
-      </div>
     </div>
 
     <!-- Appearance -->
@@ -126,22 +134,8 @@
       </div>
     </div>
 
-    <!-- Account summary & shortcuts -->
-    <div class="settings-row flex flex-wrap items-center justify-between gap-4" style="background-color: var(--surface-elevated)">
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-        <span class="inline-flex items-center gap-2">
-          <span class="status-dot {owner?.totp_enabled ? 'status-dot-safe' : 'status-dot-warn'}" aria-hidden="true"></span>
-          <span style="color: var(--ink-muted)">{t(locale, 'twoFactorTitle')}:</span>
-          <strong>{owner?.totp_enabled ? t(locale, 'twoFactorEnabled') : t(locale, 'twoFactorDisabled')}</strong>
-        </span>
-        {#if owner?.totp_enabled}
-          <span style="color: var(--ink-muted)">
-            {t(locale, 'recoveryCodesLeft')}:
-            <strong class="tabular-nums" style="color: var(--ink)">{owner.recovery_codes_remaining}</strong>
-          </span>
-        {/if}
-      </div>
-
+    <!-- Unified footer with shortcuts + Save -->
+    <div class="settings-row flex flex-wrap items-center justify-between gap-3" style="background-color: var(--surface-elevated)">
       <div class="flex flex-wrap gap-2 w-full sm:w-auto">
         <button type="button" class="btn btn-secondary btn-sm flex-1 sm:flex-none" onclick={() => onSelectTab('security')}>
           <ShieldCheck size={15} strokeWidth={1.85} aria-hidden="true" />
@@ -152,6 +146,10 @@
           <span>{t(locale, 'kitExportBtn')}</span>
         </button>
       </div>
+
+      <button type="submit" class="btn btn-primary btn-sm w-full sm:w-auto" disabled={busy}>
+        {busy ? t(locale, 'saving') : t(locale, 'save')}
+      </button>
     </div>
   </form>
 </div>
