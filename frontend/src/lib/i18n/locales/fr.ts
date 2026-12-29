@@ -49,6 +49,10 @@ export const fr: MessageDict = {
   createAccount: 'Créer le compte',
   loginTitle: 'Connexion à Lascito',
   loginBtn: 'Se connecter',
+  loginStep2Title: 'Vérification en deux étapes',
+  loginStep2Desc: 'Saisissez le code à 6 chiffres de votre application d’authentification.',
+  loginVerifyBtn: 'Vérifier et se connecter',
+  loginBackBtn: 'Retour',
 
   switchStatus: 'Statut',
   nextDeadline: 'Prochaine échéance',

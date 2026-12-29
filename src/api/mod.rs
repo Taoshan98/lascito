@@ -9,6 +9,7 @@ pub mod storage;
 pub mod switch;
 pub mod vault;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::DefaultBodyLimit;
@@ -35,6 +36,8 @@ use crate::storage::LocalEncryptedFsStore;
 pub(crate) struct FrontendAssets;
 
 pub type PendingTotp = Arc<Mutex<Option<(String, Vec<String>)>>>;
+/// Maps `sha256_hex(login_challenge_token) -> (expires_at, failed_attempts, username)`.
+pub type PendingLoginChallenges = Arc<Mutex<HashMap<String, (i64, u32, String)>>>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -45,6 +48,8 @@ pub struct AppState {
     pub rate_limiter: Arc<RateLimiter>,
     /// Temporary `(totp_secret_base32, recovery_code_hashes)` awaiting `/totp/confirm`.
     pub pending_totp: PendingTotp,
+    /// Temporary single-use Step-1 -> Step-2 TOTP login challenge tokens (TTL 5m, max 5 attempts).
+    pub pending_login_challenges: PendingLoginChallenges,
 }
 
 impl AppState {
@@ -57,6 +62,7 @@ impl AppState {
             store,
             rate_limiter: Arc::new(RateLimiter::new()),
             pending_totp: Arc::new(Mutex::new(None)),
+            pending_login_challenges: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }

@@ -7,7 +7,7 @@ use tracing_subscriber::EnvFilter;
 use lascito::api::{build_router, AppState};
 use lascito::config::{load_or_create_master_key, Config};
 use lascito::db::open_and_migrate;
-use lascito::scheduler::spawn_scheduler;
+use lascito::scheduler::{spawn_scheduler, spawn_telegram_poller};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -26,7 +26,8 @@ async fn main() -> Result<()> {
     let state = AppState::new(pool.clone(), config.clone(), master_key.clone());
     state.store.ensure_root()?;
 
-    let _scheduler = spawn_scheduler(pool, config.clone(), master_key);
+    let _scheduler = spawn_scheduler(pool.clone(), config.clone(), master_key.clone());
+    let _telegram_poller = spawn_telegram_poller(pool, master_key);
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;

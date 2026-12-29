@@ -48,6 +48,10 @@ export const it = {
   createAccount: 'Crea account',
   loginTitle: 'Accedi a Lascito',
   loginBtn: 'Accedi',
+  loginStep2Title: 'Verifica in due passaggi',
+  loginStep2Desc: 'Inserisci il codice a 6 cifre della tua app di autenticazione.',
+  loginVerifyBtn: 'Verifica e accedi',
+  loginBackBtn: 'Torna indietro',
 
   // Dashboard
   switchStatus: 'Stato',

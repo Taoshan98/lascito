@@ -16,10 +16,76 @@ use crate::notify::templates::{
     render_guardian_email, render_recipient_email, render_reminder_email,
 };
 use crate::notify::{
-    check_smtp_health, drain_outbox, enqueue_email, poll_telegram_checkins, send_telegram_message,
-    send_telegram_to_chat, DeliveryTarget,
+    check_smtp_health, drain_outbox, enqueue_email, load_telegram_config,
+    poll_telegram_updates_once_with_base, send_telegram_message, send_telegram_to_chat,
+    DeliveryTarget,
 };
 use crate::state_machine::{tick, Clock, SideEffect, SystemClock};
+
+/// Dedicated Telegram long-polling loop (`timeout=25s`, 35s HTTP client timeout)
+/// delivering near-instant `< 200ms` button/command responses independent of the 30s scheduler.
+pub fn spawn_telegram_poller(
+    pool: SqlitePool,
+    master_key: Arc<SecretKey>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(35))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                error!(error = ?e, "failed to construct Telegram HTTP client");
+                return;
+            }
+        };
+        let clock = SystemClock;
+        let mut backoff_secs: u64 = 2;
+        info!("telegram long-poller started");
+
+        loop {
+            let tg_ready = match load_telegram_config(&pool, &master_key).await {
+                Ok(tg) => {
+                    tg.enabled
+                        && !tg.owner_chat_id.trim().is_empty()
+                        && tg
+                            .bot_token
+                            .as_deref()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false)
+                }
+                Err(_) => false,
+            };
+
+            if !tg_ready {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                backoff_secs = 2;
+                continue;
+            }
+
+            let now = clock.now_utc();
+            match poll_telegram_updates_once_with_base(
+                &client,
+                &pool,
+                &master_key,
+                "https://api.telegram.org",
+                25,
+                now,
+            )
+            .await
+            {
+                Ok(_) => {
+                    backoff_secs = 2;
+                }
+                Err(e) => {
+                    error!(error = ?e, retry_secs = backoff_secs, "telegram long-polling error");
+                    tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                    backoff_secs = (backoff_secs * 2).min(30);
+                }
+            }
+        }
+    })
+}
 
 pub fn spawn_scheduler(
     pool: SqlitePool,
@@ -36,10 +102,6 @@ pub fn spawn_scheduler(
         loop {
             interval.tick().await;
             let now = clock.now_utc();
-
-            if let Err(e) = poll_telegram_checkins(&pool, &master_key, now).await {
-                error!(error = ?e, "telegram polling failed");
-            }
 
             match tick(&pool, now).await {
                 Ok(effects) => {

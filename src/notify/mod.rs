@@ -586,77 +586,236 @@ pub async fn send_telegram_message(
     .await
 }
 
-/// Polls Telegram `getUpdates` for owner check-ins (`/checkin` or inline button callback).
+fn format_utc_short(epoch: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| epoch.to_string())
+}
+
+async fn telegram_post_json(
+    client: &reqwest::Client,
+    api_base: &str,
+    token: &str,
+    method: &str,
+    payload: &serde_json::Value,
+) -> Result<bool> {
+    let url = format!("{}/bot{token}/{method}", api_base.trim_end_matches('/'));
+    let resp = client.post(url).json(payload).send().await?;
+    Ok(resp.status().is_success())
+}
+
+/// Polls Telegram `getUpdates` once using configurable `api_base` and long-polling `timeout_secs`.
 /// Strictly accepts messages/callbacks ONLY from the configured `owner_chat_id`.
-pub async fn poll_telegram_checkins(
+/// Never logs `bot_token`.
+pub async fn poll_telegram_updates_once_with_base(
+    client: &reqwest::Client,
     pool: &SqlitePool,
     master_key: &SecretKey,
+    api_base: &str,
+    timeout_secs: u64,
     now: i64,
 ) -> Result<usize> {
     let tg = load_telegram_config(pool, master_key).await?;
-    if !tg.enabled || tg.owner_chat_id.is_empty() {
+    if !tg.enabled || tg.owner_chat_id.trim().is_empty() {
         return Ok(0);
     }
-    let Some(token) = tg.bot_token else {
+    let Some(token) = tg.bot_token.as_deref().filter(|s| !s.trim().is_empty()) else {
         return Ok(0);
     };
+    let owner_chat = tg.owner_chat_id.trim();
 
     let url = format!(
-        "https://api.telegram.org/bot{}/getUpdates?timeout=0&offset={}",
-        token,
+        "{}/bot{token}/getUpdates?timeout={timeout_secs}&offset={}&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D",
+        api_base.trim_end_matches('/'),
         tg.last_update_id + 1
     );
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
     let resp = client.get(url).send().await?;
     if !resp.status().is_success() {
-        return Ok(0);
+        let status = resp.status();
+        anyhow::bail!("Telegram getUpdates returned HTTP {status}");
     }
     let body: serde_json::Value = resp.json().await?;
     let Some(updates) = body.get("result").and_then(|v| v.as_array()) else {
         return Ok(0);
     };
 
+    let owner_locale: String = sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or_else(|| "it".to_string());
+
     let mut max_id = tg.last_update_id;
-    let mut checkins = 0usize;
+    let mut handled = 0usize;
+
     for u in updates {
         let uid = u.get("update_id").and_then(|v| v.as_i64()).unwrap_or(0);
         if uid > max_id {
             max_id = uid;
         }
 
-        let is_authorized_text = u
-            .get("message")
-            .and_then(|m| {
-                let cid = m.get("chat")?.get("id")?.to_string();
-                let txt = m.get("text")?.as_str()?;
-                Some(cid == tg.owner_chat_id && (txt.starts_with("/checkin") || txt == "/ok"))
-            })
-            .unwrap_or(false);
+        // Handle inline button callback_query
+        if let Some(cb) = u.get("callback_query") {
+            let cid = cb
+                .get("message")
+                .and_then(|m| m.get("chat"))
+                .and_then(|c| c.get("id"))
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
+            let data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            if cid == owner_chat && data == "lascito:checkin" {
+                let outcome =
+                    crate::state_machine::record_active_checkin(pool, now, "telegram").await?;
+                info!(?outcome, "processed Telegram 1-tap owner check-in");
+                handled += 1;
 
-        let is_authorized_cb = u
-            .get("callback_query")
-            .and_then(|cb| {
-                let cid = cb.get("message")?.get("chat")?.get("id")?.to_string();
-                let data = cb.get("data")?.as_str()?;
-                Some(cid == tg.owner_chat_id && data == "lascito:checkin")
-            })
-            .unwrap_or(false);
+                // 1) Immediately stop the Telegram button spinner
+                if let Some(cb_id) = cb.get("id").and_then(|v| v.as_str()) {
+                    let _ = telegram_post_json(
+                        client,
+                        api_base,
+                        token,
+                        "answerCallbackQuery",
+                        &serde_json::json!({
+                            "callback_query_id": cb_id,
+                            "text": templates::telegram_checkin_toast(&owner_locale),
+                        }),
+                    )
+                    .await;
+                }
 
-        if is_authorized_text || is_authorized_cb {
-            let outcome =
-                crate::state_machine::record_active_checkin(pool, now, "telegram").await?;
-            info!(?outcome, "processed Telegram 1-tap owner check-in");
-            checkins += 1;
-            let owner_locale: String =
-                sqlx::query_scalar("SELECT locale FROM owner_account WHERE id = 1")
-                    .fetch_optional(pool)
-                    .await?
-                    .unwrap_or_else(|| "it".to_string());
-            let confirm = templates::telegram_checkin_confirmed(&owner_locale);
-            let _ = send_telegram_message(pool, master_key, &format!("✅ {confirm}"), false, None)
+                // 2) Clear inline keyboard so button cannot be clicked again
+                if let Some(msg_id) = cb
+                    .get("message")
+                    .and_then(|m| m.get("message_id"))
+                    .and_then(|v| v.as_i64())
+                {
+                    let _ = telegram_post_json(
+                        client,
+                        api_base,
+                        token,
+                        "editMessageReplyMarkup",
+                        &serde_json::json!({
+                            "chat_id": owner_chat,
+                            "message_id": msg_id,
+                            "reply_markup": { "inline_keyboard": [] },
+                        }),
+                    )
+                    .await;
+                }
+
+                // 3) Send confirmation with updated next deadline
+                let next_s = crate::state_machine::load_state(pool)
+                    .await
+                    .ok()
+                    .and_then(|s| s.next_transition_at)
+                    .map(format_utc_short);
+                let confirm = templates::telegram_checkin_confirmed_with_next(
+                    &owner_locale,
+                    next_s.as_deref(),
+                );
+                let _ = telegram_post_json(
+                    client,
+                    api_base,
+                    token,
+                    "sendMessage",
+                    &serde_json::json!({ "chat_id": owner_chat, "text": confirm }),
+                )
                 .await;
+            }
+            continue;
+        }
+
+        // Handle authorized text commands (/checkin, /ok, /status, /start)
+        if let Some(msg) = u.get("message") {
+            let cid = msg
+                .get("chat")
+                .and_then(|c| c.get("id"))
+                .map(|v| v.to_string().trim_matches('"').to_string())
+                .unwrap_or_default();
+            if cid != owner_chat {
+                continue;
+            }
+            let raw_txt = msg
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let first_tok = raw_txt.split_whitespace().next().unwrap_or("");
+            let cmd = first_tok.split('@').next().unwrap_or("");
+
+            match cmd {
+                "/checkin" | "/ok" => {
+                    let outcome =
+                        crate::state_machine::record_active_checkin(pool, now, "telegram").await?;
+                    info!(?outcome, "processed Telegram command owner check-in");
+                    handled += 1;
+                    let next_s = crate::state_machine::load_state(pool)
+                        .await
+                        .ok()
+                        .and_then(|s| s.next_transition_at)
+                        .map(format_utc_short);
+                    let confirm = templates::telegram_checkin_confirmed_with_next(
+                        &owner_locale,
+                        next_s.as_deref(),
+                    );
+                    let _ = telegram_post_json(
+                        client,
+                        api_base,
+                        token,
+                        "sendMessage",
+                        &serde_json::json!({ "chat_id": owner_chat, "text": confirm }),
+                    )
+                    .await;
+                }
+                "/status" => {
+                    if let Ok(snap) = crate::state_machine::load_state(pool).await {
+                        let last_s = snap.last_active_checkin_at.map(format_utc_short);
+                        let next_s = snap.next_transition_at.map(format_utc_short);
+                        let reply = templates::telegram_status_message(
+                            &owner_locale,
+                            snap.state.as_str(),
+                            last_s.as_deref(),
+                            next_s.as_deref(),
+                            None,
+                        );
+                        let _ = telegram_post_json(
+                            client,
+                            api_base,
+                            token,
+                            "sendMessage",
+                            &serde_json::json!({ "chat_id": owner_chat, "text": reply }),
+                        )
+                        .await;
+                        handled += 1;
+                    }
+                }
+                "/start" => {
+                    let summary = if let Ok(snap) = crate::state_machine::load_state(pool).await {
+                        let last_s = snap.last_active_checkin_at.map(format_utc_short);
+                        let next_s = snap.next_transition_at.map(format_utc_short);
+                        templates::telegram_status_message(
+                            &owner_locale,
+                            snap.state.as_str(),
+                            last_s.as_deref(),
+                            next_s.as_deref(),
+                            None,
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let reply = templates::telegram_start_message(&owner_locale, &summary);
+                    let _ = telegram_post_json(
+                        client,
+                        api_base,
+                        token,
+                        "sendMessage",
+                        &serde_json::json!({ "chat_id": owner_chat, "text": reply }),
+                    )
+                    .await;
+                    handled += 1;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -666,5 +825,25 @@ pub async fn poll_telegram_checkins(
             .execute(pool)
             .await?;
     }
-    Ok(checkins)
+    Ok(handled)
+}
+
+/// Convenience short-poll helper against Telegram's public API.
+pub async fn poll_telegram_checkins(
+    pool: &SqlitePool,
+    master_key: &SecretKey,
+    now: i64,
+) -> Result<usize> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    poll_telegram_updates_once_with_base(
+        &client,
+        pool,
+        master_key,
+        "https://api.telegram.org",
+        0,
+        now,
+    )
+    .await
 }

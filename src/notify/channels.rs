@@ -8,6 +8,8 @@
 use std::time::Duration;
 
 use anyhow::{bail, Result};
+use base64::engine::general_purpose::STANDARD as B64_STD;
+use base64::Engine as _;
 use chacha20poly1305::aead::KeyInit;
 use hmac::{Hmac, Mac};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -437,6 +439,51 @@ fn discord_color(severity: &str) -> u32 {
     }
 }
 
+fn encode_rfc2047_header(input: &str) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return "Lascito".to_string();
+    }
+    if trimmed.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        trimmed.to_string()
+    } else {
+        format!("=?UTF-8?B?{}?=", B64_STD.encode(trimmed.as_bytes()))
+    }
+}
+
+fn sanitize_ntfy_action_label(input: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in input.chars() {
+        let mapped = if matches!(ch, ',' | ';' | '\r' | '\n') {
+            ' '
+        } else {
+            ch
+        };
+        if mapped.is_ascii() && (mapped as u8) >= 0x20 && (mapped as u8) <= 0x7e {
+            if mapped == ' ' {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                out.push(mapped);
+                prev_space = false;
+            }
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "Check in".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub async fn send_channel_notification(
     kind: ChannelKind,
     cfg: &ChannelSecretConfig,
@@ -459,8 +506,8 @@ pub async fn send_channel_notification(
             let url = format!("{server}/{topic}");
 
             let mut headers = HeaderMap::new();
-            let clean_title = payload.title.replace(['\r', '\n'], " ");
-            if let Ok(hv) = HeaderValue::from_str(&clean_title) {
+            let encoded_title = encode_rfc2047_header(&payload.title);
+            if let Ok(hv) = HeaderValue::from_str(&encoded_title) {
                 headers.insert("Title", hv);
             }
             let prio = ntfy_priority(cfg, payload.severity);
@@ -469,11 +516,8 @@ pub async fn send_channel_notification(
                 HeaderValue::from_str(&prio.to_string()).unwrap(),
             );
             if let Some(ref c_url) = payload.checkin_url {
-                let label = payload
-                    .checkin_label
-                    .as_deref()
-                    .unwrap_or("Check in")
-                    .replace([',', ';', '\r', '\n'], " ");
+                let raw_label = payload.checkin_label.as_deref().unwrap_or("Check in");
+                let label = sanitize_ntfy_action_label(raw_label);
                 let action = format!("view, {label}, {c_url}");
                 if let Ok(hv) = HeaderValue::from_str(&action) {
                     headers.insert("Actions", hv);
@@ -758,4 +802,30 @@ pub async fn dispatch_channels(
         }
     }
     delivered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_ntfy_titles_with_rfc2047_when_non_ascii() {
+        assert_eq!(encode_rfc2047_header("Lascito Test"), "Lascito Test");
+        let utf8 = encode_rfc2047_header("Lascito — Vérification 🔐 日本語");
+        assert!(utf8.starts_with("=?UTF-8?B?") && utf8.ends_with("?="));
+        assert!(HeaderValue::from_str(&utf8).is_ok());
+
+        let inner = &utf8["=?UTF-8?B?".len()..utf8.len() - 2];
+        let decoded = String::from_utf8(B64_STD.decode(inner).unwrap()).unwrap();
+        assert_eq!(decoded, "Lascito — Vérification 🔐 日本語");
+    }
+
+    #[test]
+    fn sanitizes_ntfy_action_labels_to_safe_ascii() {
+        assert_eq!(
+            sanitize_ntfy_action_label("Confermo, che sto bene;\nOK"),
+            "Confermo che sto bene OK"
+        );
+        assert_eq!(sanitize_ntfy_action_label("确认我很好"), "Check in");
+    }
 }

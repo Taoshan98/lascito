@@ -14,7 +14,7 @@ use crate::auth::{
     generate_totp_enrollment, hash_password, validate_password_policy, verify_password,
     verify_totp_code, SESSION_COOKIE_NAME, SESSION_TTL_SECS,
 };
-use crate::crypto::{decrypt_db_field, encrypt_db_field};
+use crate::crypto::{decrypt_db_field, encrypt_db_field, random_token_b64url, sha256_hex};
 use crate::error::{AppError, AppResult};
 use crate::i18n::SupportedLocale;
 use crate::state_machine::{append_audit, emergency_unlock as sm_emergency_unlock, load_state};
@@ -160,11 +160,15 @@ pub async fn setup(
     ))
 }
 
+const LOGIN_CHALLENGE_TTL_SECS: i64 = 300;
+const LOGIN_CHALLENGE_MAX_ATTEMPTS: u32 = 5;
+
 #[derive(Deserialize)]
 pub struct LoginReq {
-    pub username: String,
-    pub password: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
     pub totp_code: Option<String>,
+    pub login_challenge_token: Option<String>,
 }
 
 pub async fn login(
@@ -175,6 +179,105 @@ pub async fn login(
 ) -> AppResult<(CookieJar, Json<Value>)> {
     let now = now_utc();
     let ip = client_ip(&headers);
+
+    // Step 2: verify OTP using single-use short-lived challenge token (no password re-sent)
+    if let Some(raw_token) = req
+        .login_challenge_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !state
+            .rate_limiter
+            .allow(&format!("login_totp:{}", ip), 10, 300, now)
+        {
+            return Err(AppError::too_many(
+                "too many verification attempts; please wait a few minutes",
+            ));
+        }
+
+        let chal_hash = sha256_hex(raw_token.as_bytes());
+        let expected_user = {
+            let mut map = state
+                .pending_login_challenges
+                .lock()
+                .map_err(|_| AppError::internal(anyhow::anyhow!("lock poisoned")))?;
+            map.retain(|_, (exp, _, _)| *exp > now);
+            let Some((exp, _, user)) = map.get(&chal_hash) else {
+                return Err(AppError::unauthorized("invalid or expired login challenge"));
+            };
+            if *exp <= now {
+                map.remove(&chal_hash);
+                return Err(AppError::unauthorized("login challenge expired"));
+            }
+            user.clone()
+        };
+
+        let code = req
+            .totp_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::unauthorized("TOTP code required"))?;
+
+        let row = sqlx::query(
+            "SELECT username, totp_enabled, totp_secret_enc, locale FROM owner_account WHERE id = 1",
+        )
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::bad_request("system not initialized"))?;
+
+        let db_user: String = row.get("username");
+        let totp_enabled: i64 = row.get("totp_enabled");
+        let totp_secret_enc: Option<String> = row.get("totp_secret_enc");
+        let locale: String = row.get("locale");
+
+        if db_user != expected_user || totp_enabled == 0 {
+            if let Ok(mut map) = state.pending_login_challenges.lock() {
+                map.remove(&chal_hash);
+            }
+            return Err(AppError::unauthorized("invalid login challenge"));
+        }
+
+        let enc = totp_secret_enc
+            .ok_or_else(|| AppError::internal(anyhow::anyhow!("missing encrypted TOTP secret")))?;
+        let secret_bytes = decrypt_db_field(&state.master_key, "owner:totp", &enc)?;
+        let secret_b32 = String::from_utf8(secret_bytes)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+
+        if !verify_totp_code(&secret_b32, &db_user, code) {
+            if let Ok(mut map) = state.pending_login_challenges.lock() {
+                if let Some(entry) = map.get_mut(&chal_hash) {
+                    entry.1 = entry.1.saturating_add(1);
+                    if entry.1 >= LOGIN_CHALLENGE_MAX_ATTEMPTS {
+                        map.remove(&chal_hash);
+                    }
+                }
+            }
+            append_audit(&state.pool, "auth", "totp_failed", &ip, None, now).await?;
+            return Err(AppError::unauthorized("invalid TOTP code"));
+        }
+
+        if let Ok(mut map) = state.pending_login_challenges.lock() {
+            map.remove(&chal_hash);
+        }
+
+        let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
+        let sess = create_session(&state.pool, ua, Some(&ip), now).await?;
+        let cookie = build_session_cookie(&sess.raw_token, state.config.secure_cookies);
+        append_audit(&state.pool, "auth", "login_success", &db_user, None, now).await?;
+
+        return Ok((
+            jar.add(cookie),
+            Json(json!({
+                "ok": true,
+                "csrf_token": sess.csrf_token,
+                "locale": locale
+            })),
+        ));
+    }
+
+    // Step 1: verify username + password
     if !state
         .rate_limiter
         .allow(&format!("login:{}", ip), 10, 300, now)
@@ -182,6 +285,12 @@ pub async fn login(
         return Err(AppError::too_many(
             "too many login attempts; please wait a few minutes",
         ));
+    }
+
+    let username = req.username.as_deref().unwrap_or("").trim();
+    let password = req.password.as_deref().unwrap_or("");
+    if username.is_empty() || password.is_empty() {
+        return Err(AppError::bad_request("username and password are required"));
     }
 
     let row = sqlx::query(
@@ -197,24 +306,49 @@ pub async fn login(
     let totp_secret_enc: Option<String> = row.get("totp_secret_enc");
     let locale: String = row.get("locale");
 
-    if req.username.trim() != db_user || !verify_password(&req.password, &pw_hash) {
+    if username != db_user || !verify_password(password, &pw_hash) {
         append_audit(&state.pool, "auth", "login_failed", &ip, None, now).await?;
         return Err(AppError::unauthorized("invalid credentials"));
     }
 
     if totp_enabled != 0 {
-        let code = req
+        let inline_code = req
             .totp_code
             .as_deref()
-            .ok_or_else(|| AppError::unauthorized("TOTP code required"))?;
-        let enc = totp_secret_enc
-            .ok_or_else(|| AppError::internal(anyhow::anyhow!("missing encrypted TOTP secret")))?;
-        let secret_bytes = decrypt_db_field(&state.master_key, "owner:totp", &enc)?;
-        let secret_b32 = String::from_utf8(secret_bytes)
-            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
-        if !verify_totp_code(&secret_b32, &db_user, code) {
-            append_audit(&state.pool, "auth", "totp_failed", &ip, None, now).await?;
-            return Err(AppError::unauthorized("invalid TOTP code"));
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(code) = inline_code {
+            let enc = totp_secret_enc.ok_or_else(|| {
+                AppError::internal(anyhow::anyhow!("missing encrypted TOTP secret"))
+            })?;
+            let secret_bytes = decrypt_db_field(&state.master_key, "owner:totp", &enc)?;
+            let secret_b32 = String::from_utf8(secret_bytes)
+                .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+            if !verify_totp_code(&secret_b32, &db_user, code) {
+                append_audit(&state.pool, "auth", "totp_failed", &ip, None, now).await?;
+                return Err(AppError::unauthorized("invalid TOTP code"));
+            }
+        } else {
+            // Issue short-lived single-use challenge token (NO session cookie yet!)
+            let raw_challenge = random_token_b64url();
+            let chal_hash = sha256_hex(raw_challenge.as_bytes());
+            if let Ok(mut map) = state.pending_login_challenges.lock() {
+                map.retain(|_, (exp, _, _)| *exp > now);
+                map.insert(
+                    chal_hash,
+                    (now + LOGIN_CHALLENGE_TTL_SECS, 0, db_user.clone()),
+                );
+            }
+            return Ok((
+                jar,
+                Json(json!({
+                    "ok": false,
+                    "totp_required": true,
+                    "code": "totp_required",
+                    "login_challenge_token": raw_challenge,
+                    "expires_in": LOGIN_CHALLENGE_TTL_SECS,
+                })),
+            ));
         }
     }
 

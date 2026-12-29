@@ -49,6 +49,10 @@ export const zh: MessageDict = {
   createAccount: '创建账户',
   loginTitle: '登录 Lascito',
   loginBtn: '登录',
+  loginStep2Title: '两步验证',
+  loginStep2Desc: '请输入验证器应用中的 6 位数字验证码。',
+  loginVerifyBtn: '验证并登录',
+  loginBackBtn: '返回',
 
   switchStatus: '状态',
   nextDeadline: '下次截止时间',

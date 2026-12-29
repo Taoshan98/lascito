@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Feather } from '@lucide/svelte';
+  import { tick } from 'svelte';
+  import { ArrowLeft, Feather } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
@@ -12,7 +13,7 @@
     onLogin,
   }: {
     locale: Locale;
-    totpRequired: boolean;
+    totpRequired?: boolean;
     onLocaleChange: (next: Locale) => void;
     onLogin: () => void;
   } = $props();
@@ -20,29 +21,97 @@
   let username = $state('');
   let password = $state('');
   let totpCode = $state('');
+  let step = $state<1 | 2>(1);
+  let challengeToken = $state('');
+  let otpInputEl: HTMLInputElement | undefined = $state();
   let error = $state('');
   let busy = $state(false);
 
-  async function handleSubmit(e: SubmitEvent) {
+  async function submitStep1(e: SubmitEvent) {
     e.preventDefault();
+    error = '';
+    busy = true;
+    try {
+      const res = await apiFetch<{
+        ok?: boolean;
+        totp_required?: boolean;
+        login_challenge_token?: string;
+        csrf_token?: string;
+      }>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      if (res.totp_required && res.login_challenge_token) {
+        challengeToken = res.login_challenge_token;
+        password = '';
+        totpCode = '';
+        step = 2;
+        await tick();
+        otpInputEl?.focus();
+        return;
+      }
+      if (res.csrf_token) {
+        setCsrfToken(res.csrf_token);
+        onLogin();
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function verifyOtp() {
+    if (busy || totpCode.length !== 6 || !challengeToken) return;
     error = '';
     busy = true;
     try {
       const res = await apiFetch<{ csrf_token: string }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({
-          username,
-          password,
-          totp_code: totpRequired ? totpCode : undefined,
+          login_challenge_token: challengeToken,
+          totp_code: totpCode,
         }),
       });
       setCsrfToken(res.csrf_token);
+      challengeToken = '';
       onLogin();
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
+      totpCode = '';
+      await tick();
+      otpInputEl?.focus();
     } finally {
       busy = false;
     }
+  }
+
+  async function submitStep2(e: SubmitEvent) {
+    e.preventDefault();
+    await verifyOtp();
+  }
+
+  function handleOtpInput(raw: string) {
+    totpCode = raw.replace(/\D/g, '').slice(0, 6);
+    if (totpCode.length === 6) {
+      void verifyOtp();
+    }
+  }
+
+  function handleOtpPaste(e: ClipboardEvent) {
+    const pasted = e.clipboardData?.getData('text') ?? '';
+    const digits = pasted.replace(/\D/g, '').slice(0, 6);
+    if (digits.length > 0) {
+      e.preventDefault();
+      handleOtpInput(digits);
+    }
+  }
+
+  function backToStep1() {
+    step = 1;
+    challengeToken = '';
+    totpCode = '';
+    error = '';
   }
 </script>
 
@@ -72,47 +141,63 @@
 
     <div class="card p-5 sm:p-8 space-y-6">
       <div class="space-y-1.5">
-        <h1 class="text-2xl font-bold">{t(locale, 'loginTitle')}</h1>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'tagline')}</p>
+        <h1 class="text-2xl font-bold">
+          {step === 2 ? t(locale, 'loginStep2Title') : t(locale, 'loginTitle')}
+        </h1>
+        <p class="text-sm" style="color: var(--ink-muted)">
+          {step === 2 ? t(locale, 'loginStep2Desc') : t(locale, 'tagline')}
+        </p>
       </div>
 
       {#if error}
         <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
       {/if}
 
-      <form class="space-y-4" onsubmit={handleSubmit}>
-        <div>
-          <label for="login-user" class="field-label">{t(locale, 'username')}</label>
-          <input
-            id="login-user"
-            name="username"
-            type="text"
-            autocomplete="username"
-            autocorrect="off"
-            autocapitalize="none"
-            spellcheck="false"
-            required
-            bind:value={username}
-          />
-        </div>
+      {#if step === 1}
+        <form class="space-y-4" onsubmit={submitStep1}>
+          <div>
+            <label for="login-user" class="field-label">{t(locale, 'username')}</label>
+            <input
+              id="login-user"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+              bind:value={username}
+            />
+          </div>
 
-        <div>
-          <label for="login-pw" class="field-label">{t(locale, 'password')}</label>
-          <PasswordInput
-            id="login-pw"
-            name="password"
-            autocomplete="current-password"
-            required
-            {locale}
-            bind:value={password}
-          />
-        </div>
+          <div>
+            <label for="login-pw" class="field-label">{t(locale, 'password')}</label>
+            <PasswordInput
+              id="login-pw"
+              name="password"
+              autocomplete="current-password"
+              required
+              {locale}
+              bind:value={password}
+            />
+          </div>
 
-        {#if totpRequired}
+          <button type="submit" class="btn btn-primary w-full mt-2" disabled={busy}>
+            {busy ? t(locale, 'loading') : t(locale, 'loginBtn')}
+          </button>
+          {#if totpRequired}
+            <p class="text-xs text-center m-0" style="color: var(--ink-muted)">
+              {t(locale, 'loginStep2Title')}
+            </p>
+          {/if}
+        </form>
+      {:else}
+        <form class="space-y-4" onsubmit={submitStep2}>
           <div>
             <label for="login-totp" class="field-label">{t(locale, 'totpCode')}</label>
             <p id="login-totp-hint" class="field-hint mb-1.5 mt-0">{t(locale, 'totpFormatHint')}</p>
             <input
+              bind:this={otpInputEl}
               id="login-totp"
               name="totp_code"
               type="text"
@@ -122,18 +207,25 @@
               maxlength="12"
               placeholder="000000"
               aria-describedby="login-totp-hint"
-              class="tabular-nums tracking-widest text-center text-lg font-mono"
+              class="tabular-nums tracking-[0.35em] text-center text-2xl font-mono"
               required
-              bind:value={totpCode}
-              oninput={() => (totpCode = totpCode.replace(/\D/g, '').slice(0, 6))}
+              value={totpCode}
+              oninput={(e) => handleOtpInput((e.currentTarget as HTMLInputElement).value)}
+              onpaste={handleOtpPaste}
             />
           </div>
-        {/if}
 
-        <button type="submit" class="btn btn-primary w-full mt-2" disabled={busy}>
-          {busy ? t(locale, 'loading') : t(locale, 'loginBtn')}
-        </button>
-      </form>
+          <div class="flex flex-col gap-2 pt-1">
+            <button type="submit" class="btn btn-primary w-full" disabled={busy || totpCode.length !== 6}>
+              {busy ? t(locale, 'loading') : t(locale, 'loginVerifyBtn')}
+            </button>
+            <button type="button" class="btn btn-ghost w-full" disabled={busy} onclick={backToStep1}>
+              <ArrowLeft size={16} strokeWidth={1.9} aria-hidden="true" />
+              <span>{t(locale, 'loginBackBtn')}</span>
+            </button>
+          </div>
+        </form>
+      {/if}
     </div>
   </div>
 </main>

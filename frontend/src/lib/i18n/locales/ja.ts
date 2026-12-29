@@ -49,6 +49,10 @@ export const ja: MessageDict = {
   createAccount: 'アカウント作成',
   loginTitle: 'Lascito にログイン',
   loginBtn: 'ログイン',
+  loginStep2Title: '2段階認証',
+  loginStep2Desc: '認証アプリの6桁コードを入力してください。',
+  loginVerifyBtn: '確認してログイン',
+  loginBackBtn: '戻る',
 
   switchStatus: '状態',
   nextDeadline: '次回期限',

@@ -49,6 +49,10 @@ export const de: MessageDict = {
   createAccount: 'Konto erstellen',
   loginTitle: 'Bei Lascito anmelden',
   loginBtn: 'Anmelden',
+  loginStep2Title: 'Zwei-Faktor-Bestätigung',
+  loginStep2Desc: 'Gib den 6-stelligen Code aus deiner Authenticator-App ein.',
+  loginVerifyBtn: 'Bestätigen und anmelden',
+  loginBackBtn: 'Zurück',
 
   switchStatus: 'Status',
   nextDeadline: 'Nächste Frist',

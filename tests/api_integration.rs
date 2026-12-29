@@ -2571,3 +2571,292 @@ async fn tier4_shamir_api_and_emergency_kit_zip_export() {
     // SPA fallback returns index.html (200) instead of decrypt.html content
     assert_eq!(st_blocked, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn two_step_login_challenge_single_use_and_otp_validation() {
+    let (_dir, app, _state) = build_test_app().await;
+    let (cookie, csrf) = setup_owner(&app).await;
+
+    // Enroll TOTP
+    let (st, _, begin) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/totp/begin",
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let secret_b32 = begin["secret_base32"].as_str().unwrap().to_string();
+    let totp = lascito::auth::build_totp(&secret_b32, "nunzio").unwrap();
+    let valid_code = totp.generate_current().to_string();
+
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/totp/confirm",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "code": valid_code })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Step 1: password valid, no totp_code -> 200 with challenge token and NO Set-Cookie
+    let (st, hdrs, step1) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "username": "nunzio",
+            "password": "super-secret-password"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(step1["totp_required"], true);
+    assert_eq!(step1["code"], "totp_required");
+    assert!(hdrs.get(header::SET_COOKIE).is_none());
+    let challenge = step1["login_challenge_token"].as_str().unwrap().to_string();
+
+    // Step 2 with wrong code -> 401
+    let wrong_code = if valid_code == "000000" {
+        "111111"
+    } else {
+        "000000"
+    };
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "login_challenge_token": challenge,
+            "totp_code": wrong_code
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Step 2 with valid code (no password re-sent) -> 200 + Set-Cookie
+    let code2 = totp.generate_current().to_string();
+    let (st, hdrs2, step2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "login_challenge_token": challenge,
+            "totp_code": code2
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(step2["ok"], true);
+    assert!(hdrs2.get(header::SET_COOKIE).is_some());
+
+    // Challenge token is single-use: replay must fail with 401
+    let (st, _, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        None,
+        Some(json!({
+            "login_challenge_token": challenge,
+            "totp_code": code2
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn telegram_long_poll_callback_answer_markup_and_commands() {
+    use axum::extract::{Path as AxPath, State as AxState};
+    use axum::routing::{get, post};
+    use axum::Json;
+    use lascito::notify::{poll_telegram_updates_once_with_base, save_telegram_config};
+    use lascito::state_machine::arm_switch;
+    use std::sync::Mutex;
+
+    let (_dir, _app, state) = build_test_app().await;
+    arm_switch(&state.pool, 1_700_000_000, "owner")
+        .await
+        .unwrap();
+    save_telegram_config(
+        &state.pool,
+        &state.master_key,
+        true,
+        Some("123:TESTTOKEN"),
+        "424242",
+        1_700_000_000,
+    )
+    .await
+    .unwrap();
+
+    type CallLog = Arc<Mutex<Vec<(String, Value)>>>;
+    let calls: CallLog = Arc::new(Mutex::new(Vec::new()));
+    let mock = axum::Router::new()
+        .route(
+            "/{bot}/getUpdates",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "result": [
+                        {
+                            "update_id": 10,
+                            "callback_query": {
+                                "id": "cb-999",
+                                "data": "lascito:checkin",
+                                "message": { "message_id": 55, "chat": { "id": 424242 } }
+                            }
+                        },
+                        {
+                            "update_id": 11,
+                            "message": {
+                                "chat": { "id": 999999 },
+                                "text": "/checkin"
+                            }
+                        },
+                        {
+                            "update_id": 12,
+                            "message": {
+                                "chat": { "id": 424242 },
+                                "text": "/status@lascito_bot"
+                            }
+                        },
+                        {
+                            "update_id": 13,
+                            "message": {
+                                "chat": { "id": 424242 },
+                                "text": "/start"
+                            }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/{bot}/{method}",
+            post(
+                |AxState(c): AxState<CallLog>,
+                 AxPath((_bot, method)): AxPath<(String, String)>,
+                 Json(body): Json<Value>| async move {
+                    c.lock().unwrap().push((method, body));
+                    Json(json!({ "ok": true }))
+                },
+            ),
+        )
+        .with_state(calls.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+    let handled = poll_telegram_updates_once_with_base(
+        &client,
+        &state.pool,
+        &state.master_key,
+        &format!("http://{addr}"),
+        0,
+        1_700_000_500,
+    )
+    .await
+    .unwrap();
+    assert_eq!(handled, 3); // callback + /status + /start (unauthorized 999999 ignored)
+
+    let recorded = calls.lock().unwrap().clone();
+    assert!(recorded
+        .iter()
+        .any(|(m, b)| m == "answerCallbackQuery" && b["callback_query_id"] == "cb-999"));
+    assert!(recorded.iter().any(|(m, b)| m == "editMessageReplyMarkup"
+        && b["message_id"] == 55
+        && b["reply_markup"]["inline_keyboard"]
+            .as_array()
+            .unwrap()
+            .is_empty()));
+    let sent_texts: Vec<&str> = recorded
+        .iter()
+        .filter(|(m, _)| m == "sendMessage")
+        .filter_map(|(_, b)| b["text"].as_str())
+        .collect();
+    assert_eq!(sent_texts.len(), 3);
+    assert!(sent_texts[1].contains("ARMED"));
+}
+
+#[tokio::test]
+async fn ntfy_utf8_title_and_sanitized_actions_headers() {
+    use axum::extract::State as AxState;
+    use axum::routing::post;
+    use lascito::notify::channels::{
+        send_channel_notification, ChannelKind, ChannelSecretConfig, NotificationPayload,
+        NotifyEventKind,
+    };
+    use std::sync::Mutex;
+
+    type HeaderLog = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
+    let seen: HeaderLog = Arc::new(Mutex::new(Vec::new()));
+    let mock = axum::Router::new()
+        .route(
+            "/lascito-topic",
+            post(
+                |AxState(s): AxState<HeaderLog>, hdrs: axum::http::HeaderMap| async move {
+                    let t = hdrs
+                        .get("title")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let a = hdrs
+                        .get("actions")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    s.lock().unwrap().push((t, a));
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(seen.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let cfg = ChannelSecretConfig {
+        server_url: Some(format!("http://{addr}")),
+        topic: Some("lascito-topic".into()),
+        ..Default::default()
+    };
+    let payload = NotificationPayload {
+        event: NotifyEventKind::CheckinReminder,
+        severity: "warning",
+        title: "Lascito — Promemoria 安否確認 🔐".into(),
+        message: "Test UTF-8".into(),
+        checkin_url: Some("https://vault.example/checkin/tok123".into()),
+        checkin_label: Some("確認我很好".into()),
+        timestamp: 1_700_000_000,
+    };
+
+    send_channel_notification(ChannelKind::Ntfy, &cfg, &payload)
+        .await
+        .unwrap();
+
+    let captured = seen.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    let title = captured[0].0.as_deref().unwrap();
+    let actions = captured[0].1.as_deref().unwrap();
+    assert!(title.starts_with("=?UTF-8?B?") && title.ends_with("?="));
+    assert_eq!(
+        actions,
+        "view, Check in, https://vault.example/checkin/tok123"
+    );
+}

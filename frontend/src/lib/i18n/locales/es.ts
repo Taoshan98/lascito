@@ -49,6 +49,10 @@ export const es: MessageDict = {
   createAccount: 'Crear cuenta',
   loginTitle: 'Iniciar sesión en Lascito',
   loginBtn: 'Entrar',
+  loginStep2Title: 'Verificación en dos pasos',
+  loginStep2Desc: 'Introduce el código de 6 dígitos de tu app de autenticación.',
+  loginVerifyBtn: 'Verificar y entrar',
+  loginBackBtn: 'Volver',
 
   switchStatus: 'Estado',
   nextDeadline: 'Próximo vencimiento',

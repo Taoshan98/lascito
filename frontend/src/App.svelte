@@ -90,11 +90,15 @@
   }
 
   async function logout() {
-    await apiFetch('/auth/logout', { method: 'POST' });
-    setCsrfToken(null);
-    authenticated = false;
-    owner = null;
-    navigate('/');
+    try {
+      await apiFetch('/auth/logout', { method: 'POST' });
+    } finally {
+      setCsrfToken(null);
+      authenticated = false;
+      owner = null;
+      await refreshStatus();
+      navigate('/');
+    }
   }
 
   onMount(() => {

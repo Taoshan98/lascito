@@ -807,6 +807,116 @@ pub fn telegram_checkin_confirmed(locale: &str) -> &'static str {
     }
 }
 
+pub fn telegram_checkin_toast(locale: &str) -> &'static str {
+    match SupportedLocale::parse_or_default(locale) {
+        SupportedLocale::It => "✅ Check-in registrato!",
+        SupportedLocale::En => "✅ Check-in recorded!",
+        SupportedLocale::Es => "✅ ¡Confirmación registrada!",
+        SupportedLocale::Zh => "✅ 已记录平安确认！",
+        SupportedLocale::De => "✅ Rückmeldung gespeichert!",
+        SupportedLocale::Fr => "✅ Confirmation enregistrée !",
+        SupportedLocale::Pt => "✅ Confirmação registrada!",
+        SupportedLocale::Ja => "✅ チェックイン完了！",
+    }
+}
+
+pub fn telegram_checkin_confirmed_with_next(locale: &str, next_utc: Option<&str>) -> String {
+    let base = telegram_checkin_confirmed(locale);
+    let Some(next) = next_utc else {
+        return format!("✅ {base}");
+    };
+    match SupportedLocale::parse_or_default(locale) {
+        SupportedLocale::It => format!("✅ {base}\nProssima scadenza: {next}"),
+        SupportedLocale::En => format!("✅ {base}\nNext deadline: {next}"),
+        SupportedLocale::Es => format!("✅ {base}\nPróximo vencimiento: {next}"),
+        SupportedLocale::Zh => format!("✅ {base}\n下次截止：{next}"),
+        SupportedLocale::De => format!("✅ {base}\nNächste Frist: {next}"),
+        SupportedLocale::Fr => format!("✅ {base}\nProchaine échéance : {next}"),
+        SupportedLocale::Pt => format!("✅ {base}\nPróximo prazo: {next}"),
+        SupportedLocale::Ja => format!("✅ {base}\n次回期限：{next}"),
+    }
+}
+
+pub fn telegram_status_message(
+    locale: &str,
+    state: &str,
+    last_checkin: Option<&str>,
+    next_deadline: Option<&str>,
+    snoozed_until: Option<&str>,
+) -> String {
+    let last = last_checkin.unwrap_or("—");
+    let next = next_deadline.unwrap_or("—");
+    let mut msg = match SupportedLocale::parse_or_default(locale) {
+        SupportedLocale::It => {
+            format!("Lascito — Stato: {state}\nUltima conferma: {last}\nProssima scadenza: {next}")
+        }
+        SupportedLocale::En => {
+            format!("Lascito — State: {state}\nLast check-in: {last}\nNext deadline: {next}")
+        }
+        SupportedLocale::Es => format!(
+            "Lascito — Estado: {state}\nÚltima confirmación: {last}\nPróximo vencimiento: {next}"
+        ),
+        SupportedLocale::Zh => {
+            format!("Lascito — 状态：{state}\n上次确认：{last}\n下次截止：{next}")
+        }
+        SupportedLocale::De => {
+            format!("Lascito — Status: {state}\nLetzte Rückmeldung: {last}\nNächste Frist: {next}")
+        }
+        SupportedLocale::Fr => format!(
+            "Lascito — État : {state}\nDernière confirmation : {last}\nProchaine échéance : {next}"
+        ),
+        SupportedLocale::Pt => {
+            format!("Lascito — Estado: {state}\nÚltima confirmação: {last}\nPróximo prazo: {next}")
+        }
+        SupportedLocale::Ja => {
+            format!("Lascito — 状態：{state}\n最終確認：{last}\n次回期限：{next}")
+        }
+    };
+    if let Some(snz) = snoozed_until {
+        let extra = match SupportedLocale::parse_or_default(locale) {
+            SupportedLocale::It => format!("\nModalità vacanza fino al: {snz}"),
+            SupportedLocale::En => format!("\nVacation mode until: {snz}"),
+            SupportedLocale::Es => format!("\nModo vacaciones hasta: {snz}"),
+            SupportedLocale::Zh => format!("\n休假模式至：{snz}"),
+            SupportedLocale::De => format!("\nUrlaubsmodus bis: {snz}"),
+            SupportedLocale::Fr => format!("\nMode vacances jusqu'au : {snz}"),
+            SupportedLocale::Pt => format!("\nModo férias até: {snz}"),
+            SupportedLocale::Ja => format!("\n休暇モード期限：{snz}"),
+        };
+        msg.push_str(&extra);
+    }
+    msg
+}
+
+pub fn telegram_start_message(locale: &str, status_summary: &str) -> String {
+    match SupportedLocale::parse_or_default(locale) {
+        SupportedLocale::It => {
+            format!("Bot Lascito collegato.\nComandi: /status, /checkin\n\n{status_summary}")
+        }
+        SupportedLocale::En => {
+            format!("Lascito bot connected.\nCommands: /status, /checkin\n\n{status_summary}")
+        }
+        SupportedLocale::Es => {
+            format!("Bot de Lascito conectado.\nComandos: /status, /checkin\n\n{status_summary}")
+        }
+        SupportedLocale::Zh => {
+            format!("Lascito 机器人已连接。\n指令：/status、/checkin\n\n{status_summary}")
+        }
+        SupportedLocale::De => {
+            format!("Lascito-Bot verbunden.\nBefehle: /status, /checkin\n\n{status_summary}")
+        }
+        SupportedLocale::Fr => {
+            format!("Bot Lascito connecté.\nCommandes : /status, /checkin\n\n{status_summary}")
+        }
+        SupportedLocale::Pt => {
+            format!("Bot Lascito conectado.\nComandos: /status, /checkin\n\n{status_summary}")
+        }
+        SupportedLocale::Ja => format!(
+            "Lascito ボットが接続されました。\nコマンド: /status, /checkin\n\n{status_summary}"
+        ),
+    }
+}
+
 pub fn smtp_unhealthy_alert(locale: &str, err: &str) -> (String, String) {
     match SupportedLocale::parse_or_default(locale) {
         SupportedLocale::It => (
@@ -1151,6 +1261,15 @@ mod tests {
             assert!(!checkin_button_label(code).is_empty());
             assert!(!telegram_test_message(code).is_empty());
             assert!(!telegram_checkin_confirmed(code).is_empty());
+            assert!(!telegram_checkin_toast(code).is_empty());
+            assert!(
+                !telegram_checkin_confirmed_with_next(code, Some("2027-01-15 12:00 UTC"))
+                    .is_empty()
+            );
+            assert!(
+                !telegram_status_message(code, "ARMED", None, None, Some("2027-01-10")).is_empty()
+            );
+            assert!(!telegram_start_message(code, "ok").is_empty());
             assert!(!emergency_kit_readme(code, "Alex", "2026-12-28").is_empty());
         }
     }
