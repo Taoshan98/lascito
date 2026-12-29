@@ -5,6 +5,7 @@
     HeartPulse,
     Laptop,
     Plus,
+    Search,
     Smartphone,
     Trash2,
     X,
@@ -35,8 +36,14 @@
     created_at: number;
   }
 
+  let subTab = $state<'devices' | 'signals'>('devices');
   let clients = $state<Client[]>([]);
   let events = $state<HbEvent[]>([]);
+  let deviceQuery = $state('');
+  let deviceFilter = $state<'all' | 'active' | 'inactive' | 'passive_automation' | 'active_human'>('all');
+  let signalQuery = $state('');
+  let signalKindFilter = $state('all');
+
   let newName = $state('');
   let newKind = $state<'active_human' | 'passive_automation'>('passive_automation');
   let issuedToken = $state('');
@@ -139,6 +146,35 @@
     }
     return latest;
   });
+
+  let filteredClients = $derived.by(() => {
+    const q = deviceQuery.trim().toLowerCase();
+    return clients.filter((c) => {
+      if (deviceFilter === 'active' && !c.enabled) return false;
+      if (deviceFilter === 'inactive' && c.enabled) return false;
+      if (deviceFilter === 'passive_automation' && c.kind !== 'passive_automation') return false;
+      if (deviceFilter === 'active_human' && c.kind !== 'active_human') return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.last_seen_ip?.toLowerCase().includes(q) ?? false) ||
+        formatHeartbeatKind(c.kind, locale).toLowerCase().includes(q)
+      );
+    });
+  });
+
+  let filteredEvents = $derived.by(() => {
+    const q = signalQuery.trim().toLowerCase();
+    return events.filter((ev) => {
+      if (signalKindFilter !== 'all' && ev.kind !== signalKindFilter) return false;
+      if (!q) return true;
+      return (
+        ev.source.toLowerCase().includes(q) ||
+        formatHeartbeatAction(ev.applied_action, locale).toLowerCase().includes(q) ||
+        formatHeartbeatKind(ev.kind, locale).toLowerCase().includes(q)
+      );
+    });
+  });
 </script>
 
 <div class="space-y-6">
@@ -184,124 +220,205 @@
     </div>
   </section>
 
-  <!-- Devices Grid -->
-  {#if clients.length === 0}
-    <div class="card empty-state py-14">
-      <div
-        class="inline-flex h-12 w-12 items-center justify-center rounded-2xl"
-        style="background-color: var(--accent-soft); color: var(--accent)"
-        aria-hidden="true"
+  <!-- Full-width panel with internal sub-tabs: Devices | Signals -->
+  <section class="settings-panel">
+    <div role="tablist" aria-label={t(locale, 'heartbeatsTitle')} class="subtabs">
+      <button
+        type="button"
+        role="tab"
+        class="subtab-btn"
+        aria-selected={subTab === 'devices'}
+        onclick={() => (subTab = 'devices')}
       >
-        <HeartPulse size={24} strokeWidth={1.7} />
-      </div>
-      <h2 class="text-base font-semibold">{t(locale, 'noDevicesTitle')}</h2>
-      <p class="text-sm max-w-sm" style="color: var(--ink-muted)">{t(locale, 'noDevicesDesc')}</p>
-      <button type="button" class="btn btn-secondary btn-sm mt-1" onclick={openAddDialog}>
-        <Plus size={15} strokeWidth={2} aria-hidden="true" />
-        <span>{t(locale, 'addDevice')}</span>
+        <Laptop size={15} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t(locale, 'subTabDevices')}</span>
+        <span class="text-xs tabular-nums" style="color: var(--ink-muted)">({clients.length})</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="subtab-btn"
+        aria-selected={subTab === 'signals'}
+        onclick={() => (subTab = 'signals')}
+      >
+        <Activity size={15} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t(locale, 'subTabSignals')}</span>
+        <span class="text-xs tabular-nums" style="color: var(--ink-muted)">({events.length})</span>
       </button>
     </div>
-  {:else}
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-      {#each clients as c (c.id)}
-        <article class="card p-5 flex flex-col justify-between gap-4">
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex items-start gap-3 min-w-0">
-              <span
-                class="inline-flex h-10 w-10 items-center justify-center rounded-xl shrink-0"
-                style="background-color: var(--card-muted); color: var(--accent)"
-                aria-hidden="true"
-              >
-                {#if c.kind === 'active_human'}
-                  <Smartphone size={19} strokeWidth={1.8} />
-                {:else}
-                  <Laptop size={19} strokeWidth={1.8} />
-                {/if}
-              </span>
-              <div class="min-w-0 space-y-0.5">
-                <h2 class="font-semibold text-base truncate">{c.name}</h2>
-                <p class="text-xs" style="color: var(--ink-muted)">
-                  {formatHeartbeatKind(c.kind, locale)}
-                </p>
-              </div>
-            </div>
 
-            <div class="shrink-0">
-              <ToggleSwitch
-                checked={c.enabled}
-                ariaLabel={`${t(locale, 'active')}: ${c.name}`}
-                onchange={(next) => void toggle(c, next)}
+    {#if subTab === 'devices'}
+      {#if clients.length > 0}
+        <div class="settings-row">
+          <div class="filter-bar">
+            <div class="search-input-wrap">
+              <Search size={15} strokeWidth={1.85} class="search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                placeholder={t(locale, 'searchPlaceholder')}
+                aria-label={t(locale, 'searchPlaceholder')}
+                bind:value={deviceQuery}
               />
             </div>
+            <select aria-label={t(locale, 'deviceMode')} bind:value={deviceFilter}>
+              <option value="all">{t(locale, 'filterAll')}</option>
+              <option value="active">{t(locale, 'active')}</option>
+              <option value="inactive">{t(locale, 'inactive')}</option>
+              <option value="passive_automation">{t(locale, 'hbPassive')}</option>
+              <option value="active_human">{t(locale, 'hbActive')}</option>
+            </select>
           </div>
-
-          <div
-            class="pt-3 border-t flex items-center justify-between gap-2 text-xs"
-            style="border-color: var(--border)"
-          >
-            <div class="min-w-0 space-y-0.5">
-              <span class="inline-flex items-center gap-1.5" style="color: {c.enabled ? 'var(--safe)' : 'var(--ink-muted)'}">
-                <span class="status-dot {c.enabled ? 'status-dot-safe' : 'status-dot-neutral'}" aria-hidden="true"></span>
-                <span>{c.enabled ? t(locale, 'active') : t(locale, 'inactive')}</span>
-              </span>
-              <p class="tabular-nums truncate" style="color: var(--ink-muted)">
-                {c.last_seen_at ? formatTimestamp(c.last_seen_at, locale) : t(locale, 'never')}{c.last_seen_ip ? ` · ${c.last_seen_ip}` : ''}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon shrink-0"
-              style="color: var(--danger)"
-              aria-label={t(locale, 'delete')}
-              title={t(locale, 'delete')}
-              onclick={() => del(c)}
-            >
-              <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
-            </button>
-          </div>
-        </article>
-      {/each}
-    </div>
-  {/if}
-
-  <!-- Recent Signals -->
-  {#if events.length > 0}
-    <section class="settings-panel">
-      <div class="settings-row">
-        <h2 class="text-base font-semibold">{t(locale, 'recentSignals')}</h2>
-      </div>
-      <div class="settings-row pt-0">
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div tabindex="0" role="region" aria-label={t(locale, 'recentSignals')} class="table-wrapper">
-          <table class="responsive-table">
-            <thead>
-              <tr>
-                <th>{t(locale, 'deviceName')}</th>
-                <th>{t(locale, 'deviceMode')}</th>
-                <th>{t(locale, 'colEvent')}</th>
-                <th>{t(locale, 'colDate')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each events as ev}
-                <tr>
-                  <td data-label={t(locale, 'deviceName')} class="font-medium">{ev.source}</td>
-                  <td data-label={t(locale, 'deviceMode')} class="text-xs" style="color: var(--ink-muted)">
-                    {formatHeartbeatKind(ev.kind, locale)}
-                  </td>
-                  <td data-label={t(locale, 'colEvent')} class="text-sm">{formatHeartbeatAction(ev.applied_action, locale)}</td>
-                  <td data-label={t(locale, 'colDate')} class="text-xs tabular-nums whitespace-nowrap" style="color: var(--ink-muted)">
-                    {formatTimestamp(ev.created_at, locale)}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
         </div>
-      </div>
-    </section>
-  {/if}
+      {/if}
+
+      {#if clients.length === 0}
+        <div class="empty-state py-14 px-6">
+          <div
+            class="inline-flex h-12 w-12 items-center justify-center rounded-2xl"
+            style="background-color: var(--accent-soft); color: var(--accent)"
+            aria-hidden="true"
+          >
+            <HeartPulse size={24} strokeWidth={1.7} />
+          </div>
+          <h2 class="text-base font-semibold">{t(locale, 'noDevicesTitle')}</h2>
+          <p class="text-sm max-w-sm" style="color: var(--ink-muted)">{t(locale, 'noDevicesDesc')}</p>
+          <button type="button" class="btn btn-secondary btn-sm mt-1" onclick={openAddDialog}>
+            <Plus size={15} strokeWidth={2} aria-hidden="true" />
+            <span>{t(locale, 'addDevice')}</span>
+          </button>
+        </div>
+      {:else if filteredClients.length === 0}
+        <div class="settings-row">
+          <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noFilterMatches')}</p>
+        </div>
+      {:else}
+        <div class="settings-row pt-0">
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div tabindex="0" role="region" aria-label={t(locale, 'subTabDevices')} class="table-wrapper">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th>{t(locale, 'deviceName')}</th>
+                  <th>{t(locale, 'deviceMode')}</th>
+                  <th>{t(locale, 'devicesLastSignalStat')}</th>
+                  <th>{t(locale, 'switchStatus')}</th>
+                  <th class="text-right">{t(locale, 'colActions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each filteredClients as c (c.id)}
+                  <tr>
+                    <td data-label={t(locale, 'deviceName')}>
+                      <div class="flex items-center gap-3 min-w-0">
+                        <span
+                          class="inline-flex h-9 w-9 items-center justify-center rounded-xl shrink-0"
+                          style="background-color: var(--card-muted); color: var(--accent)"
+                          aria-hidden="true"
+                        >
+                          {#if c.kind === 'active_human'}
+                            <Smartphone size={17} strokeWidth={1.8} />
+                          {:else}
+                            <Laptop size={17} strokeWidth={1.8} />
+                          {/if}
+                        </span>
+                        <span class="font-semibold text-sm truncate">{c.name}</span>
+                      </div>
+                    </td>
+                    <td data-label={t(locale, 'deviceMode')} class="text-xs" style="color: var(--ink-muted)">
+                      {formatHeartbeatKind(c.kind, locale)}
+                    </td>
+                    <td data-label={t(locale, 'devicesLastSignalStat')} class="text-xs tabular-nums" style="color: var(--ink-muted)">
+                      {c.last_seen_at ? formatTimestamp(c.last_seen_at, locale) : t(locale, 'never')}{c.last_seen_ip ? ` · ${c.last_seen_ip}` : ''}
+                    </td>
+                    <td data-label={t(locale, 'switchStatus')}>
+                      <ToggleSwitch
+                        checked={c.enabled}
+                        ariaLabel={`${t(locale, 'active')}: ${c.name}`}
+                        onchange={(next) => void toggle(c, next)}
+                      />
+                    </td>
+                    <td data-label={t(locale, 'colActions')} class="text-right">
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-icon"
+                        style="color: var(--danger)"
+                        aria-label={t(locale, 'delete')}
+                        title={t(locale, 'delete')}
+                        onclick={() => del(c)}
+                      >
+                        <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+    {:else}
+      {#if events.length > 0}
+        <div class="settings-row">
+          <div class="filter-bar">
+            <div class="search-input-wrap">
+              <Search size={15} strokeWidth={1.85} class="search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                placeholder={t(locale, 'searchPlaceholder')}
+                aria-label={t(locale, 'searchPlaceholder')}
+                bind:value={signalQuery}
+              />
+            </div>
+            <select aria-label={t(locale, 'deviceMode')} bind:value={signalKindFilter}>
+              <option value="all">{t(locale, 'filterAll')}</option>
+              <option value="passive_automation">{t(locale, 'hbPassive')}</option>
+              <option value="active_human">{t(locale, 'hbActive')}</option>
+            </select>
+          </div>
+        </div>
+      {/if}
+
+      {#if events.length === 0}
+        <div class="settings-row">
+          <p class="text-sm py-8 text-center" style="color: var(--ink-muted)">{t(locale, 'noActivity')}</p>
+        </div>
+      {:else if filteredEvents.length === 0}
+        <div class="settings-row">
+          <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noFilterMatches')}</p>
+        </div>
+      {:else}
+        <div class="settings-row pt-0">
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div tabindex="0" role="region" aria-label={t(locale, 'recentSignals')} class="table-wrapper">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th>{t(locale, 'deviceName')}</th>
+                  <th>{t(locale, 'deviceMode')}</th>
+                  <th>{t(locale, 'colEvent')}</th>
+                  <th>{t(locale, 'colDate')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each filteredEvents as ev (ev.id)}
+                  <tr>
+                    <td data-label={t(locale, 'deviceName')} class="font-medium">{ev.source}</td>
+                    <td data-label={t(locale, 'deviceMode')} class="text-xs" style="color: var(--ink-muted)">
+                      {formatHeartbeatKind(ev.kind, locale)}
+                    </td>
+                    <td data-label={t(locale, 'colEvent')} class="text-sm">{formatHeartbeatAction(ev.applied_action, locale)}</td>
+                    <td data-label={t(locale, 'colDate')} class="text-xs tabular-nums whitespace-nowrap" style="color: var(--ink-muted)">
+                      {formatTimestamp(ev.created_at, locale)}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+    {/if}
+  </section>
 </div>
 
 <!-- Add Device Dialog -->

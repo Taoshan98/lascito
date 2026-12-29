@@ -3,6 +3,7 @@
   import {
     ArrowRight,
     Check,
+    ChevronRight,
     ExternalLink,
     Mail,
     Play,
@@ -105,6 +106,9 @@
   }
 
   let currentIdx = $derived(stageIndex(sim?.run?.state));
+  let latestMessageStage = $derived(
+    sim && sim.messages.length > 0 ? sim.messages[sim.messages.length - 1].stage : null,
+  );
 </script>
 
 <div class="space-y-6">
@@ -206,51 +210,57 @@
           </p>
         </div>
       {:else}
-        <div class="settings-panel">
-          {#each sim.messages as m (m.id)}
+        <div class="space-y-2.5">
+          {#each [...sim.messages].reverse() as m (m.id)}
             {const stageInfo = $derived(formatSwitchState(m.stage, locale))}
-            <article class="settings-row space-y-3">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="space-y-1 min-w-0">
-                  <h2 class="font-semibold text-base">{m.subject}</h2>
-                  <p class="text-xs flex flex-wrap items-center gap-x-2 gap-y-0.5" style="color: var(--ink-muted)">
-                    <span class="break-all">{m.target_email}</span>
-                    <span aria-hidden="true">·</span>
-                    <span class="inline-flex items-center gap-1.5">
-                      <span class="status-dot status-dot-{stageInfo.tone}" aria-hidden="true"></span>
-                      <span>{stageInfo.label}</span>
-                    </span>
-                  </p>
-                </div>
-                <span class="text-xs tabular-nums shrink-0" style="color: var(--ink-muted)">
+            {const isLatestStage = $derived(m.stage === latestMessageStage)}
+            <details class="disclosure" open={isLatestStage}>
+              <summary class="justify-between">
+                <span class="flex items-center gap-2.5 min-w-0">
+                  <ChevronRight size={16} strokeWidth={2} class="disclosure-chevron shrink-0" aria-hidden="true" />
+                  <span class="status-dot status-dot-{stageInfo.tone}" aria-hidden="true"></span>
+                  <strong class="text-sm font-semibold truncate">{m.subject}</strong>
+                  <span class="hidden sm:inline text-xs font-normal shrink-0" style="color: var(--ink-muted)">
+                    · {stageInfo.label}
+                  </span>
+                </span>
+                <span class="text-xs font-normal tabular-nums shrink-0 pl-2" style="color: var(--ink-muted)">
                   {formatTimestamp(m.created_at, locale)}
                 </span>
-              </div>
+              </summary>
 
-              <div
-                class="rounded-xl p-4 text-sm leading-relaxed whitespace-pre-line border"
-                style="background-color: var(--surface-elevated); border-color: var(--border); color: var(--ink)"
-              >
-                {m.body_preview}
-              </div>
+              <div class="disclosure-body pt-4 space-y-3">
+                <p class="text-xs flex flex-wrap items-center gap-x-2 gap-y-0.5" style="color: var(--ink-muted)">
+                  <span class="break-all">{m.target_email}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{stageInfo.label}</span>
+                </p>
 
-              {#if m.portal_url || m.guardian_url}
-                <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2">
-                  {#if m.portal_url}
-                    <a href={m.portal_url} target="_blank" rel="noopener" class="btn btn-secondary btn-sm w-full sm:w-auto">
-                      <span>{t(locale, 'simOpenPortal')}</span>
-                      <ExternalLink size={14} strokeWidth={1.85} aria-hidden="true" />
-                    </a>
-                  {/if}
-                  {#if m.guardian_url}
-                    <a href={m.guardian_url} target="_blank" rel="noopener" class="btn btn-secondary btn-sm w-full sm:w-auto">
-                      <span>{t(locale, 'simOpenGuardian')}</span>
-                      <ExternalLink size={14} strokeWidth={1.85} aria-hidden="true" />
-                    </a>
-                  {/if}
+                <div
+                  class="rounded-xl p-4 text-sm leading-relaxed whitespace-pre-line border"
+                  style="background-color: var(--card); border-color: var(--border); color: var(--ink)"
+                >
+                  {m.body_preview}
                 </div>
-              {/if}
-            </article>
+
+                {#if m.portal_url || m.guardian_url}
+                  <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2">
+                    {#if m.portal_url}
+                      <a href={m.portal_url} target="_blank" rel="noopener" class="btn btn-secondary btn-sm w-full sm:w-auto">
+                        <span>{t(locale, 'simOpenPortal')}</span>
+                        <ExternalLink size={14} strokeWidth={1.85} aria-hidden="true" />
+                      </a>
+                    {/if}
+                    {#if m.guardian_url}
+                      <a href={m.guardian_url} target="_blank" rel="noopener" class="btn btn-secondary btn-sm w-full sm:w-auto">
+                        <span>{t(locale, 'simOpenGuardian')}</span>
+                        <ExternalLink size={14} strokeWidth={1.85} aria-hidden="true" />
+                      </a>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            </details>
           {/each}
         </div>
       {/if}
