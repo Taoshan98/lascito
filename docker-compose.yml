@@ -1,9 +1,10 @@
 services:
   lascito:
-    build: .
-    image: ghcr.io/taoshan98/lascito:latest
+    image: ghcr.io/taoshan98/lascito:1
+    # build: . # Uncomment to build locally from source instead of pulling GHCR
     container_name: lascito
     restart: unless-stopped
+    user: "1000:1000"
     mem_limit: 256m
     cpus: "1.0"
     security_opt:
@@ -19,9 +20,19 @@ services:
       LASCITO_BIND: "0.0.0.0:8080"
       LASCITO_DATA_DIR: "/data"
       LASCITO_MASTER_KEY_FILE: "/data/master.key"
+      # Recommended for production: store master.key outside /data and mount read-only:
+      # LASCITO_MASTER_KEY_FILE: "/secrets/master.key"
       LASCITO_PUBLIC_URL: "${LASCITO_PUBLIC_URL:-http://localhost:8080}"
-      LASCITO_SECURE_COOKIES: "${LASCITO_SECURE_COOKIES:-true}"
+      # Set to true when running behind an HTTPS reverse proxy (strongly recommended in production)
+      LASCITO_SECURE_COOKIES: "${LASCITO_SECURE_COOKIES:-false}"
       LASCITO_MAX_UPLOAD_MB: "${LASCITO_MAX_UPLOAD_MB:-2048}"
       RUST_LOG: "${RUST_LOG:-lascito=info,tower_http=warn}"
+      # Optional: override derived WebAuthn RP ID / Origin (defaults parsed from LASCITO_PUBLIC_URL)
+      # LASCITO_WEBAUTHN_RP_ID: "vault.example.com"
+      # LASCITO_WEBAUTHN_RP_ORIGIN: "https://vault.example.com"
+      # Optional: enable Bearer-protected Prometheus endpoint at /metrics
+      # LASCITO_METRICS_TOKEN: "change-me-to-a-long-random-token"
     volumes:
       - ./data:/data
+      # Recommended key separation (create ./secrets/master.key with chmod 0600, exclude from DB backups):
+      # - ./secrets/master.key:/secrets/master.key:ro
