@@ -515,7 +515,7 @@ pub async fn login_finish(
     let cookie = Cookie::build((SESSION_COOKIE_NAME, sess.raw_token))
         .path("/")
         .http_only(true)
-        .secure(state.config.secure_cookies)
+        .secure(true)
         .same_site(SameSite::Lax)
         .max_age(time::Duration::seconds(SESSION_TTL_SECS))
         .build();

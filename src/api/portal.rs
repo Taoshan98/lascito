@@ -48,7 +48,7 @@ fn seal_portal_cookie(
     Ok(Cookie::build((PORTAL_UNLOCK_COOKIE, encoded))
         .path(format!("/api/v1/portal/{}", token))
         .http_only(true)
-        .secure(state.config.secure_cookies)
+        .secure(true)
         .same_site(SameSite::Lax)
         .max_age(time::Duration::seconds(PORTAL_UNLOCK_TTL_SECS))
         .build())

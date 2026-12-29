@@ -23,18 +23,14 @@ impl SecretKey {
     }
 
     pub fn from_slice(slice: &[u8]) -> Result<Self> {
-        if slice.len() != 32 {
-            bail!("expected 32-byte key, got {}", slice.len());
-        }
-        let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(slice);
+        let bytes: [u8; 32] = slice
+            .try_into()
+            .map_err(|_| anyhow!("expected 32-byte key, got {}", slice.len()))?;
         Ok(Self(bytes))
     }
 
     pub fn generate() -> Self {
-        let mut bytes = [0u8; 32];
-        rand::rng().fill_bytes(&mut bytes);
-        Self(bytes)
+        Self(random_bytes::<32>())
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -80,7 +76,17 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// Derives a 256-bit key using HKDF-SHA256.
 pub fn hkdf_derive(ikm: &[u8], salt: &[u8], info: &[u8]) -> Result<SecretKey> {
     let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
-    let mut okm = [0u8; 32];
+    let mut okm = random_bytes::<32>();
+    hk.expand(info, &mut okm)
+        .map_err(|_| anyhow!("HKDF-SHA256 expansion failed"))?;
+    Ok(SecretKey(okm))
+}
+
+/// Derives a 256-bit key using HKDF-SHA256 with no explicit salt (RFC 5869 §3.1)
+/// for uniformly random high-entropy input key material.
+pub fn hkdf_derive_no_salt(ikm: &[u8], info: &[u8]) -> Result<SecretKey> {
+    let hk = Hkdf::<Sha256>::new(None, ikm);
+    let mut okm = random_bytes::<32>();
     hk.expand(info, &mut okm)
         .map_err(|_| anyhow!("HKDF-SHA256 expansion failed"))?;
     Ok(SecretKey(okm))

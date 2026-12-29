@@ -23,8 +23,6 @@ services:
       # Recommended for production: store master.key outside /data and mount read-only:
       # LASCITO_MASTER_KEY_FILE: "/secrets/master.key"
       LASCITO_PUBLIC_URL: "${LASCITO_PUBLIC_URL:-http://localhost:8080}"
-      # Set to true when running behind an HTTPS reverse proxy (strongly recommended in production)
-      LASCITO_SECURE_COOKIES: "${LASCITO_SECURE_COOKIES:-false}"
       LASCITO_MAX_UPLOAD_MB: "${LASCITO_MAX_UPLOAD_MB:-2048}"
       RUST_LOG: "${RUST_LOG:-lascito=info,tower_http=warn}"
       # Optional: override derived WebAuthn RP ID / Origin (defaults parsed from LASCITO_PUBLIC_URL)

@@ -202,7 +202,7 @@ pub async fn start(State(state): State<AppState>, jar: CookieJar) -> Response {
     let cookie = Cookie::build((OIDC_FLOW_COOKIE, flow_enc))
         .path("/")
         .http_only(true)
-        .secure(state.config.secure_cookies)
+        .secure(true)
         .same_site(SameSite::Lax)
         .max_age(time::Duration::seconds(OIDC_FLOW_TTL_SECS))
         .build();
@@ -217,12 +217,12 @@ pub struct CallbackQuery {
     pub error: Option<String>,
 }
 
-fn clear_flow_cookie(jar: CookieJar, secure: bool) -> CookieJar {
+fn clear_flow_cookie(jar: CookieJar) -> CookieJar {
     let removal = Cookie::build((OIDC_FLOW_COOKIE, ""))
         .path("/")
         .max_age(time::Duration::seconds(0))
         .http_only(true)
-        .secure(secure)
+        .secure(true)
         .same_site(SameSite::Lax)
         .build();
     jar.add(removal)
@@ -241,14 +241,14 @@ pub async fn callback(
         .allow(&format!("oidc_cb:{ip}"), 15, 300, now)
     {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=rate_limited"),
         )
             .into_response();
     }
     if q.error.is_some() {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=provider_error"),
         )
             .into_response();
@@ -256,49 +256,49 @@ pub async fn callback(
 
     let Some(flow_enc) = jar.get(OIDC_FLOW_COOKIE).map(|c| c.value().to_string()) else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=missing_state"),
         )
             .into_response();
     };
     let Ok(flow_bytes) = decrypt_db_field(&state.master_key, "oidc:flow", &flow_enc) else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=invalid_state"),
         )
             .into_response();
     };
     let Ok(flow): Result<OidcFlowCookie, _> = serde_json::from_slice(&flow_bytes) else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=invalid_state"),
         )
             .into_response();
     };
     if flow.exp <= now {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=expired_state"),
         )
             .into_response();
     }
     let Some(got_state) = q.state.as_deref() else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=invalid_state"),
         )
             .into_response();
     };
     if !ct_eq(got_state.as_bytes(), flow.state.as_bytes()) {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=invalid_state"),
         )
             .into_response();
     }
     let Some(code) = q.code.as_deref().filter(|s| !s.is_empty()) else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=missing_code"),
         )
             .into_response();
@@ -308,7 +308,7 @@ pub async fn callback(
         Ok(c) if c.enabled && !c.issuer_url.is_empty() && !c.client_id.is_empty() => c,
         _ => {
             return (
-                clear_flow_cookie(jar, state.config.secure_cookies),
+                clear_flow_cookie(jar),
                 Redirect::to("/?oidc_error=disabled"),
             )
                 .into_response()
@@ -317,7 +317,7 @@ pub async fn callback(
 
     let Ok((disc, jwks)) = fetch_discovery_and_jwks(&cfg.issuer_url).await else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=discovery_failed"),
         )
             .into_response();
@@ -326,7 +326,7 @@ pub async fn callback(
     // Exchange authorization code for tokens
     let Ok(client) = build_http_client() else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=internal"),
         )
             .into_response();
@@ -357,28 +357,28 @@ pub async fn callback(
         .await
     else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=token_exchange"),
         )
             .into_response();
     };
     if !tok_resp.status().is_success() {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=token_exchange"),
         )
             .into_response();
     }
     let Ok(tok_json): Result<Value, _> = tok_resp.json().await else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=token_exchange"),
         )
             .into_response();
     };
     let Some(id_token) = tok_json.get("id_token").and_then(|v| v.as_str()) else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=missing_id_token"),
         )
             .into_response();
@@ -389,7 +389,7 @@ pub async fn callback(
         Err(_) => {
             let _ = append_audit(&state.pool, "auth", "oidc_invalid_token", &ip, None, now).await;
             return (
-                clear_flow_cookie(jar, state.config.secure_cookies),
+                clear_flow_cookie(jar),
                 Redirect::to("/?oidc_error=invalid_token"),
             )
                 .into_response();
@@ -404,7 +404,7 @@ pub async fn callback(
         Ok(Some(r)) => r,
         _ => {
             return (
-                clear_flow_cookie(jar, state.config.secure_cookies),
+                clear_flow_cookie(jar),
                 Redirect::to("/?oidc_error=not_initialized"),
             )
                 .into_response()
@@ -442,7 +442,7 @@ pub async fn callback(
     if !authorized {
         let _ = append_audit(&state.pool, "auth", "oidc_denied", &ip, None, now).await;
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=unauthorized"),
         )
             .into_response();
@@ -451,7 +451,7 @@ pub async fn callback(
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
     let Ok(sess) = create_session(&state.pool, ua, Some(&ip), now).await else {
         return (
-            clear_flow_cookie(jar, state.config.secure_cookies),
+            clear_flow_cookie(jar),
             Redirect::to("/?oidc_error=internal"),
         )
             .into_response();
@@ -469,13 +469,13 @@ pub async fn callback(
     let session_cookie = Cookie::build((SESSION_COOKIE_NAME, sess.raw_token))
         .path("/")
         .http_only(true)
-        .secure(state.config.secure_cookies)
+        .secure(true)
         .same_site(SameSite::Lax)
         .max_age(time::Duration::seconds(SESSION_TTL_SECS))
         .build();
 
     (
-        clear_flow_cookie(jar, state.config.secure_cookies).add(session_cookie),
+        clear_flow_cookie(jar).add(session_cookie),
         Redirect::to("/"),
     )
         .into_response()

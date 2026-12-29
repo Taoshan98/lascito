@@ -2,8 +2,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
-use rand::Rng;
+use anyhow::{Context, Result};
 use tracing::{info, warn};
 
 use crate::crypto::SecretKey;
@@ -16,7 +15,6 @@ pub struct Config {
     pub db_path: PathBuf,
     pub master_key_file: PathBuf,
     pub public_url: String,
-    pub secure_cookies: bool,
     pub scheduler_secs: u64,
     pub smtp_health_secs: u64,
     pub max_upload_bytes: usize,
@@ -38,11 +36,6 @@ impl Config {
             .unwrap_or_else(|_| "http://localhost:8080".to_string())
             .trim_end_matches('/')
             .to_string();
-        let secure_cookies = env::var("LASCITO_SECURE_COOKIES")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-            .unwrap_or_else(|| default_secure_cookies_for_url(&public_url));
         let scheduler_secs = env::var("LASCITO_SCHEDULER_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -93,7 +86,6 @@ impl Config {
             db_path,
             master_key_file,
             public_url,
-            secure_cookies,
             scheduler_secs,
             smtp_health_secs,
             max_upload_bytes,
@@ -112,7 +104,6 @@ impl Config {
             db_path: data_dir.join("vault.db"),
             master_key_file: data_dir.join("master.key"),
             public_url: "http://localhost:8080".to_string(),
-            secure_cookies: false,
             scheduler_secs: 60,
             smtp_health_secs: 86_400,
             max_upload_bytes: 64 * 1024 * 1024,
@@ -135,10 +126,6 @@ impl Config {
         }
         Ok(())
     }
-}
-
-fn default_secure_cookies_for_url(public_url: &str) -> bool {
-    public_url.trim_start().starts_with("https://")
 }
 
 fn derive_webauthn_rp(public_url: &str) -> (String, String) {
@@ -176,15 +163,13 @@ pub fn load_or_create_master_key(path: &Path) -> Result<SecretKey> {
 
         let bytes =
             fs::read(path).with_context(|| format!("failed to read master key file {:?}", path))?;
-        if bytes.len() != 32 {
-            bail!(
+        let key: [u8; 32] = bytes.try_into().map_err(|v: Vec<u8>| {
+            anyhow::anyhow!(
                 "master key file {:?} must be exactly 32 raw bytes, found {}",
                 path,
-                bytes.len()
-            );
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&bytes);
+                v.len()
+            )
+        })?;
         Ok(SecretKey::from_bytes(key))
     } else {
         if let Some(parent) = path.parent() {
@@ -192,8 +177,7 @@ pub fn load_or_create_master_key(path: &Path) -> Result<SecretKey> {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut key = [0u8; 32];
-        rand::rng().fill_bytes(&mut key);
+        let key = crate::crypto::random_bytes::<32>();
 
         write_file_0600(path, &key)?;
         info!(path = ?path, "generated new 256-bit server master key (mode 0600)");
@@ -216,15 +200,4 @@ fn write_file_0600(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::default_secure_cookies_for_url;
-
-    #[test]
-    fn defaults_secure_cookies_from_public_url_scheme() {
-        assert!(default_secure_cookies_for_url("https://vault.example"));
-        assert!(!default_secure_cookies_for_url("http://localhost:8080"));
-    }
 }

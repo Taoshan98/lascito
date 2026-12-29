@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::config::load_or_create_master_key;
 use crate::crypto::stream::{decrypt_chunk, parse_header, HEADER_LEN, TAG_LEN};
-use crate::crypto::{derive_item_key, hkdf_derive, SecretKey};
+use crate::crypto::{derive_item_key, hkdf_derive_no_salt, SecretKey};
 use crate::storage::s3::{S3BlobStore, S3Settings};
 use crate::storage::BlobStore;
 
@@ -138,11 +138,7 @@ pub fn parse_restore_args(args: &[String]) -> Result<RestoreMode> {
 }
 
 pub fn derive_snapshot_key(master_key: &SecretKey) -> Result<SecretKey> {
-    hkdf_derive(
-        master_key.as_bytes(),
-        b"lascito-db-snapshot-salt-v1",
-        b"lascito:v1:db-snapshot",
-    )
+    hkdf_derive_no_salt(master_key.as_bytes(), b"lascito:v1:db-snapshot")
 }
 
 /// Stream-decrypts an `LSCT` v1 snapshot file (`recipient_id="vault"`, `item_id="snapshot"`)

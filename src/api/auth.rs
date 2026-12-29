@@ -181,7 +181,7 @@ pub async fn setup(
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
     let ip = client_ip(&headers);
     let sess = create_session(&state.pool, ua, Some(&ip), now).await?;
-    let cookie = build_session_cookie(&sess.raw_token, state.config.secure_cookies);
+    let cookie = build_session_cookie(&sess.raw_token);
 
     Ok((
         jar.add(cookie),
@@ -297,7 +297,7 @@ pub async fn login(
 
         let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
         let sess = create_session(&state.pool, ua, Some(&ip), now).await?;
-        let cookie = build_session_cookie(&sess.raw_token, state.config.secure_cookies);
+        let cookie = build_session_cookie(&sess.raw_token);
         append_audit(&state.pool, "auth", "login_success", &db_user, None, now).await?;
 
         return Ok((
@@ -393,7 +393,7 @@ pub async fn login(
 
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok());
     let sess = create_session(&state.pool, ua, Some(&ip), now).await?;
-    let cookie = build_session_cookie(&sess.raw_token, state.config.secure_cookies);
+    let cookie = build_session_cookie(&sess.raw_token);
     append_audit(&state.pool, "auth", "login_success", &db_user, None, now).await?;
 
     Ok((
@@ -417,7 +417,7 @@ pub async fn logout(
         .path("/")
         .max_age(time::Duration::seconds(0))
         .http_only(true)
-        .secure(state.config.secure_cookies)
+        .secure(true)
         .same_site(SameSite::Lax)
         .build();
     Ok((jar.add(removal), Json(json!({ "ok": true }))))
@@ -740,11 +740,11 @@ pub async fn update_profile(
     Ok(Json(json!({ "ok": true, "locale": next_locale })))
 }
 
-fn build_session_cookie(raw_token: &str, secure: bool) -> Cookie<'static> {
+fn build_session_cookie(raw_token: &str) -> Cookie<'static> {
     Cookie::build((SESSION_COOKIE_NAME, raw_token.to_string()))
         .path("/")
         .http_only(true)
-        .secure(secure)
+        .secure(true)
         .same_site(SameSite::Lax)
         .max_age(time::Duration::seconds(SESSION_TTL_SECS))
         .build()

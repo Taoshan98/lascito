@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::crypto::{decrypt_db_field, encrypt_db_field, hkdf_derive, SecretKey};
+use crate::crypto::{decrypt_db_field, encrypt_db_field, SecretKey};
 use crate::storage::{BlobStore, LocalEncryptedFsStore};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -857,11 +857,7 @@ pub async fn create_and_upload_db_snapshot(
         return Err(e.into());
     }
 
-    let snap_key = hkdf_derive(
-        master_key.as_bytes(),
-        b"lascito-db-snapshot-salt-v1",
-        b"lascito:v1:db-snapshot",
-    )?;
+    let snap_key = crate::restore::derive_snapshot_key(master_key)?;
 
     let upload_res: Result<String> = async {
         let file = File::open(&tmp_db).await?;

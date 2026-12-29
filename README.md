@@ -194,7 +194,6 @@ services:
       LASCITO_DATA_DIR: "/data"
       LASCITO_MASTER_KEY_FILE: "/secrets/master.key"
       LASCITO_PUBLIC_URL: "https://vault.example.com"
-      LASCITO_SECURE_COOKIES: "true"
       LASCITO_MAX_UPLOAD_MB: "2048"
       RUST_LOG: "lascito=info,tower_http=warn"
     volumes:
@@ -202,7 +201,7 @@ services:
       - ./secrets/master.key:/secrets/master.key:ro
 ```
 
-For quick local HTTP testing, copy `.env.example` or use the repository's `docker-compose.yml` (which defaults `LASCITO_SECURE_COOKIES` to `false` until placed behind HTTPS). Ensure `./secrets/master.key` exists as a 32-byte file owned by `uid 1000` with mode `0600`, or let Lascito generate it inside `/data` on first boot and move it to `./secrets/` before configuring routine backups.
+All session and unlock cookies are always issued with `HttpOnly`, `SameSite=Lax`, and `Secure` (supported on HTTPS and `http://localhost`). Ensure `./secrets/master.key` exists as a 32-byte file owned by `uid 1000` with mode `0600`, or let Lascito generate it inside `/data` on first boot and move it to `./secrets/` before configuring routine backups.
 
 ### Environment Variables
 
@@ -212,7 +211,6 @@ For quick local HTTP testing, copy `.env.example` or use the repository's `docke
 | `LASCITO_DATA_DIR` | `./data` | Directory holding `vault.db` (WAL) and `blobs/` |
 | `LASCITO_MASTER_KEY_FILE` | `<data_dir>/master.key` | Path to 32-byte Master Key file (auto-created with `0600` if absent; tightened to `0600` on Unix) |
 | `LASCITO_PUBLIC_URL` | `http://localhost:8080` | Public base URL embedded in emails, portal links, invites, OIDC redirect URI, and quick check-in links |
-| `LASCITO_SECURE_COOKIES` | `false` | Set to `true` behind HTTPS reverse proxies |
 | `LASCITO_SCHEDULER_SECS` | `30` | Background scheduler tick interval in seconds (min `1`) |
 | `LASCITO_SMTP_HEALTH_SECS` | `86400` | Periodic SMTP health check interval in seconds (min `60`) |
 | `LASCITO_MAX_UPLOAD_MB` | `2048` | Maximum streaming upload size in MiB (min `1`) |

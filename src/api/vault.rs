@@ -52,7 +52,7 @@ pub fn derive_argon2id_key_raw(passphrase: &str, salt: &[u8]) -> anyhow::Result<
     let params = Params::new(KIT_ARGON_M_KIB, KIT_ARGON_T, KIT_ARGON_P, Some(32))
         .map_err(|e| anyhow::anyhow!("invalid argon2 params: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = [0u8; 32];
+    let mut key = crate::crypto::random_bytes::<32>();
     argon2
         .hash_password_into(passphrase.as_bytes(), salt, &mut key)
         .map_err(|e| anyhow::anyhow!("argon2id derivation failed: {e}"))?;
