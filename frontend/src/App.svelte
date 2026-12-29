@@ -172,7 +172,6 @@
     {passkeysEnabled}
     {oidcEnabled}
     {oidcProviderName}
-    onLocaleChange={changeLocale}
     onLogin={refreshStatus}
   />
 {:else}

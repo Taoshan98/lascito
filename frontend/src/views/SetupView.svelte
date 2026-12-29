@@ -3,7 +3,6 @@
   import AlertBanner from '../components/AlertBanner.svelte';
   import LascitoLogo from '../components/LascitoLogo.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
-  import ThemeSwitcher from '../components/ThemeSwitcher.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
   import { applyHtmlLang, SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
 
@@ -48,37 +47,20 @@
   }
 </script>
 
-<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
-  <div class="w-full max-w-lg space-y-6">
-    <div class="flex items-center justify-between gap-2">
-      <div class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
-        <span class="brand-mark">
-          <LascitoLogo size={20} />
-        </span>
-        <span>{t(locale, 'brand')}</span>
-      </div>
-      <div class="flex items-center gap-2">
-        <ThemeSwitcher {locale} compact />
-        <div class="w-32">
-          <label for="setup-lang" class="visually-hidden">{t(locale, 'language')}</label>
-          <select
-            id="setup-lang"
-            aria-label={t(locale, 'language')}
-            value={locale}
-            onchange={(e) => setLocale((e.currentTarget as HTMLSelectElement).value as Locale)}
-          >
-            {#each SUPPORTED_LOCALES as item}
-              <option value={item.code}>{item.nativeName}</option>
-            {/each}
-          </select>
+<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-10">
+  <div class="w-full max-w-[30rem]">
+    <div class="card p-7 sm:p-10 space-y-6">
+      <div class="flex flex-col items-center text-center gap-3">
+        <div
+          class="brand-mark w-14 h-14 rounded-2xl"
+          style="box-shadow: 0 2px 10px color-mix(in oklab, var(--accent) 16%, transparent);"
+        >
+          <LascitoLogo size={30} />
         </div>
-      </div>
-    </div>
-
-    <div class="card p-5 sm:p-8 space-y-6">
-      <div class="space-y-1.5">
-        <h1 class="text-2xl font-bold">{t(locale, 'setupTitle')}</h1>
-        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'setupDesc')}</p>
+        <div class="space-y-1.5">
+          <h1 class="text-2xl font-bold tracking-tight">{t(locale, 'setupTitle')}</h1>
+          <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'setupDesc')}</p>
+        </div>
       </div>
 
       {#if error}
@@ -148,6 +130,19 @@
             <span class="field-hint">{t(locale, 'simEmailHint')}</span>
           </div>
         </details>
+
+        <div>
+          <label for="setup-lang" class="field-label">{t(locale, 'language')}</label>
+          <select
+            id="setup-lang"
+            value={locale}
+            onchange={(e) => setLocale((e.currentTarget as HTMLSelectElement).value as Locale)}
+          >
+            {#each SUPPORTED_LOCALES as item}
+              <option value={item.code}>{item.nativeName}</option>
+            {/each}
+          </select>
+        </div>
 
         <button type="submit" class="btn btn-primary w-full mt-2" disabled={busy}>
           {busy ? t(locale, 'loading') : t(locale, 'createAccount')}

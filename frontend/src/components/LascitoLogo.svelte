@@ -5,29 +5,17 @@
 <svg
   width={size}
   height={size}
-  viewBox="0 0 32 32"
+  viewBox="0 0 24 24"
   fill="none"
+  stroke="currentColor"
+  stroke-width="1.85"
+  stroke-linecap="round"
+  stroke-linejoin="round"
   xmlns="http://www.w3.org/2000/svg"
   class={cls}
   aria-hidden="true"
 >
-  <rect
-    x="3.5"
-    y="6.5"
-    width="25"
-    height="19"
-    rx="4.5"
-    stroke="currentColor"
-    stroke-width="2.1"
-    stroke-linejoin="round"
-  />
-  <path
-    d="M5 9.2L14.15 16.45C15.23 17.31 16.77 17.31 17.85 16.45L27 9.2"
-    stroke="currentColor"
-    stroke-width="2.1"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-  <circle cx="16" cy="17.2" r="3.4" fill="currentColor" />
-  <circle cx="16" cy="17.2" r="1.2" fill="var(--card, #ffffff)" />
+  <path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z" />
+  <path d="M16 8 2 22" />
+  <path d="M17.5 15H9" />
 </svg>

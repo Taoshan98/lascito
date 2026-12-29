@@ -4,9 +4,8 @@
   import AlertBanner from '../components/AlertBanner.svelte';
   import LascitoLogo from '../components/LascitoLogo.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
-  import ThemeSwitcher from '../components/ThemeSwitcher.svelte';
   import { ApiError, apiFetch, setCsrfToken } from '../lib/api';
-  import { SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
+  import { t, tf, type Locale } from '../lib/i18n';
   import {
     detectPasskeyCapabilities,
     parseRequestOptions,
@@ -20,7 +19,6 @@
     passkeysEnabled = false,
     oidcEnabled = false,
     oidcProviderName = 'SSO',
-    onLocaleChange,
     onLogin,
   }: {
     locale: Locale;
@@ -28,7 +26,6 @@
     passkeysEnabled?: boolean;
     oidcEnabled?: boolean;
     oidcProviderName?: string;
-    onLocaleChange: (next: Locale) => void;
     onLogin: () => void;
   } = $props();
 
@@ -171,7 +168,7 @@
         csrf_token?: string;
       }>('/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       });
       if (res.totp_required && res.login_challenge_token) {
         challengeToken = res.login_challenge_token;
@@ -247,41 +244,24 @@
   }
 </script>
 
-<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
-  <div class="w-full max-w-md space-y-6">
-    <div class="flex items-center justify-between gap-2">
-      <div class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
-        <span class="brand-mark">
-          <LascitoLogo size={20} />
-        </span>
-        <span>{t(locale, 'brand')}</span>
-      </div>
-      <div class="flex items-center gap-2">
-        <ThemeSwitcher {locale} compact />
-        <div class="w-32">
-          <label for="login-lang" class="visually-hidden">{t(locale, 'language')}</label>
-          <select
-            id="login-lang"
-            aria-label={t(locale, 'language')}
-            value={locale}
-            onchange={(e) => onLocaleChange((e.currentTarget as HTMLSelectElement).value as Locale)}
-          >
-            {#each SUPPORTED_LOCALES as item}
-              <option value={item.code}>{item.nativeName}</option>
-            {/each}
-          </select>
+<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-10">
+  <div class="w-full max-w-[26.5rem]">
+    <div class="card p-7 sm:p-10 space-y-7">
+      <div class="flex flex-col items-center text-center gap-3">
+        <div
+          class="brand-mark w-14 h-14 rounded-2xl"
+          style="box-shadow: 0 2px 10px color-mix(in oklab, var(--accent) 16%, transparent);"
+        >
+          <LascitoLogo size={30} />
         </div>
-      </div>
-    </div>
-
-    <div class="card p-6 sm:p-8 space-y-6">
-      <div class="space-y-1.5">
-        <h1 id="login-heading" class="text-2xl font-bold">
-          {step === 2 ? t(locale, 'loginStep2Title') : t(locale, 'loginTitle')}
-        </h1>
-        <p id="login-desc" class="text-sm" style="color: var(--ink-muted)">
-          {step === 2 ? t(locale, 'loginStep2Desc') : t(locale, 'tagline')}
-        </p>
+        <div class="space-y-1.5">
+          <h1 id="login-heading" class="text-2xl font-bold tracking-tight">
+            {step === 2 ? t(locale, 'loginStep2Title') : t(locale, 'brand')}
+          </h1>
+          <p id="login-desc" class="text-sm leading-relaxed" style="color: var(--ink-muted)">
+            {step === 2 ? t(locale, 'loginStep2Desc') : t(locale, 'loginWelcome')}
+          </p>
+        </div>
       </div>
 
       {#if error}
@@ -291,7 +271,7 @@
       {#if step === 1}
         <form class="space-y-4" onsubmit={submitStep1}>
           <div>
-            <label for="login-user" class="field-label">{t(locale, 'username')}</label>
+            <label for="login-user" class="field-label">{t(locale, 'usernameOrEmail')}</label>
             <!-- svelte-ignore a11y_autofocus -->
             <input
               id="login-user"
@@ -323,8 +303,9 @@
           <button type="submit" class="btn btn-primary w-full mt-2" disabled={busy}>
             {busy ? t(locale, 'loading') : t(locale, 'loginBtn')}
           </button>
+
           {#if totpRequired}
-            <p class="text-xs text-center m-0" style="color: var(--ink-muted)">
+            <p class="text-xs text-center m-0 pt-1" style="color: var(--ink-muted)">
               {t(locale, 'loginStep2Title')}
             </p>
           {/if}
@@ -341,13 +322,13 @@
             <div class="grid gap-2.5">
               {#if passkeysEnabled && webauthnSupported}
                 <button type="button" class="btn btn-secondary w-full" disabled={busy} onclick={loginWithPasskey}>
-                  <KeyRound size={17} strokeWidth={1.9} aria-hidden="true" />
+                  <KeyRound size={17} strokeWidth={1.85} aria-hidden="true" />
                   <span>{t(locale, 'signInWithPasskey')}</span>
                 </button>
               {/if}
               {#if oidcEnabled}
                 <a href="/api/v1/auth/oidc/start" class="btn btn-secondary w-full">
-                  <ShieldCheck size={17} strokeWidth={1.9} aria-hidden="true" />
+                  <ShieldCheck size={17} strokeWidth={1.85} aria-hidden="true" />
                   <span>{tf(locale, 'signInWithProvider', { provider: oidcProviderName })}</span>
                 </a>
               {/if}
@@ -355,10 +336,9 @@
           </div>
         {/if}
       {:else}
-        <form class="space-y-4" onsubmit={submitStep2}>
+        <form class="space-y-5" onsubmit={submitStep2}>
           <div>
-            <label for="login-totp" class="field-label">{t(locale, 'totpCode')}</label>
-            <p id="login-totp-hint" class="field-hint mb-1.5 mt-0">{t(locale, 'totpFormatHint')}</p>
+            <label for="login-totp" class="field-label text-center">{t(locale, 'totpCode')}</label>
             <input
               bind:this={otpInputEl}
               id="login-totp"
@@ -370,20 +350,21 @@
               maxlength="12"
               placeholder="000000"
               aria-describedby="login-totp-hint"
-              class="tabular-nums tracking-[0.35em] text-center text-2xl font-mono"
+              class="tabular-nums tracking-[0.38em] text-center text-2xl font-mono mt-1"
               required
               value={totpCode}
               oninput={(e) => handleOtpInput((e.currentTarget as HTMLInputElement).value)}
               onpaste={handleOtpPaste}
             />
+            <p id="login-totp-hint" class="field-hint text-center mt-2 mb-0">{t(locale, 'totpFormatHint')}</p>
           </div>
 
-          <div class="flex flex-col gap-2 pt-1">
+          <div class="flex flex-col gap-2">
             <button type="submit" class="btn btn-primary w-full" disabled={busy || totpCode.length !== 6}>
               {busy ? t(locale, 'loading') : t(locale, 'loginVerifyBtn')}
             </button>
             <button type="button" class="btn btn-ghost w-full" disabled={busy} onclick={backToStep1}>
-              <ArrowLeft size={16} strokeWidth={1.9} aria-hidden="true" />
+              <ArrowLeft size={16} strokeWidth={1.85} aria-hidden="true" />
               <span>{t(locale, 'loginBackBtn')}</span>
             </button>
           </div>
