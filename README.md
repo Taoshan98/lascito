@@ -201,7 +201,7 @@ services:
       - ./secrets/master.key:/secrets/master.key:ro
 ```
 
-All session and unlock cookies are always issued with `HttpOnly`, `SameSite=Lax`, and `Secure` (supported on HTTPS and `http://localhost`). Ensure `./secrets/master.key` exists as a 32-byte file owned by `uid 1000` with mode `0600`, or let Lascito generate it inside `/data` on first boot and move it to `./secrets/` before configuring routine backups.
+All session and unlock cookies are always issued with `HttpOnly`, `SameSite=Lax`, and `Secure`. Access Lascito over HTTPS (via a reverse proxy) or `http://localhost` for local testing; browsers will intentionally refuse to store `Secure` session cookies over plain HTTP on LAN IPs. Ensure `./secrets/master.key` exists as a 32-byte file owned by `uid 1000` with mode `0600`, or let Lascito generate it inside `/data` on first boot and move it to `./secrets/` before configuring routine backups.
 
 ### Environment Variables
 

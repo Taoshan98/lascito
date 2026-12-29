@@ -44,7 +44,7 @@ Dry-run simulation uses dedicated tables (`simulation_runs`, `simulation_message
 ### Supply Chain & Container Hardening
 - Multi-arch images (`linux/amd64`, `linux/arm64`) are built natively on GitHub Actions runners from an Alpine static musl binary (`0` `unsafe` blocks in `src/`, zero OpenSSL via `rustls`).
 - Every release publishes **SLSA build provenance attestations** (`actions/attest-build-provenance`, verifiable with `gh attestation verify`), embedded **SBOMs**, and automated **Trivy** (`CRITICAL,HIGH`) SARIF scans uploaded to GitHub Security.
-- Recommended runtime posture: non-root `uid 1000`, `read_only: true`, `cap_drop: ALL`, `no-new-privileges:true`, `tmpfs: /tmp`, and `LASCITO_SECURE_COOKIES=true` behind HTTPS.
+- Recommended runtime posture: non-root `uid 1000`, `read_only: true`, `cap_drop: ALL`, `no-new-privileges:true`, `tmpfs: /tmp`, and always-on `HttpOnly` / `SameSite=Lax` / `Secure` cookies behind HTTPS.
 
 ### Operational Caveats
 - Keep `LASCITO_MASTER_KEY_FILE` backed up offline separately from `/data/vault.db` and encrypted S3 snapshots. If both leak together, Tier 1 vaults are exposed; if the Master Key is lost, Tier 1/2 vaults and S3 SQLite snapshots cannot be decrypted.

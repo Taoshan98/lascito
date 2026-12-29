@@ -46,7 +46,6 @@ WORKDIR /app
 ENV LASCITO_BIND=0.0.0.0:8080 \
     LASCITO_DATA_DIR=/data \
     LASCITO_MASTER_KEY_FILE=/data/master.key \
-    LASCITO_SECURE_COOKIES=true \
     LASCITO_MAX_UPLOAD_MB=2048 \
     RUST_LOG=lascito=info,tower_http=warn
 
