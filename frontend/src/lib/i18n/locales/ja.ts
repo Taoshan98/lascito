@@ -711,4 +711,16 @@ export const ja: MessageDict = {
   uploadSummaryAllOk: '{count} 件のファイルを封筒に追加しました。',
   uploadSummaryPartial: '{total} 件中 {ok} 件を追加（{failed} 件失敗）。',
   uploadSummaryCancelled: 'アップロードを中断しました（{ok} 件保存済み）。',
+
+  settingsGroupGeneral: '全般',
+  settingsGroupChannels: '通知とバックアップ',
+  settingsGroupAccount: 'アカウント',
+  secSubTabAccess: 'パスワードと 2FA',
+  guardiansSubTabList: '連絡先',
+  guardiansSubTabVerify: '定期確認',
+  devicesConfiguredStat: '登録済み',
+  devicesActiveStat: '有効',
+  devicesLastSignalStat: '最終信号',
+  addDeviceModalTitle: 'デバイスを追加',
+  simEmptyHint: 'シミュレーションを開始すると、リマインダーや信頼できる連絡先への通知、封筒のプレビューを段階的に確認できます。',
 };

@@ -34,36 +34,36 @@
   --scrollbar-track-light: transparent;
   --scrollbar-thumb-light: #a5a092;
 
-  /* Raw dark tokens — "Pietra Calda & Bronzo" (warm umber stone & bronze) */
-  --surface-dark: #151411;
-  --surface-elevated-dark: #1c1a16;
-  --card-dark: #22201b;
-  --card-muted-dark: #2b2822;
-  --surface-hover-dark: #343029;
-  --ink-dark: #f2ece0;
-  --ink-muted-dark: #b0a899;
-  --border-dark: #343029;
-  --border-strong-dark: #4c463c;
-  --accent-dark: #d4a373;
-  --accent-hover-dark: #e0b487;
-  --accent-ink-dark: #1a1712;
-  --accent-soft-dark: #30271d;
-  --warm-dark: #cb997e;
-  --warm-soft-dark: #2e251f;
-  --safe-dark: #bcc79e;
-  --safe-ink-dark: #1a1712;
-  --safe-soft-dark: #262a1f;
-  --warn-dark: #e2b178;
-  --warn-soft-dark: #30261b;
-  --danger-dark: #d9877d;
-  --danger-ink-dark: #1a1712;
-  --danger-soft-dark: #31201e;
-  --shadow-card-dark: 0 1px 2px rgb(0 0 0 / 0.34), 0 8px 24px rgb(0 0 0 / 0.26);
-  --shadow-card-hover-dark: 0 6px 16px rgb(0 0 0 / 0.42), 0 16px 36px rgb(0 0 0 / 0.34);
-  --shadow-sidebar-dark: 0 2px 8px rgb(0 0 0 / 0.36), 0 18px 44px rgb(0 0 0 / 0.38);
-  --shadow-dialog-dark: 0 24px 64px rgb(0 0 0 / 0.68);
+  /* Raw dark tokens — calm neutral charcoal-stone & muted dry sage */
+  --surface-dark: #131413;
+  --surface-elevated-dark: #191a18;
+  --card-dark: #1e201d;
+  --card-muted-dark: #262824;
+  --surface-hover-dark: #2e312c;
+  --ink-dark: #ecece8;
+  --ink-muted-dark: #9c9f96;
+  --border-dark: #2c2e2a;
+  --border-strong-dark: #42453e;
+  --accent-dark: #a6b788;
+  --accent-hover-dark: #b7c69b;
+  --accent-ink-dark: #151811;
+  --accent-soft-dark: #23281d;
+  --warm-dark: #b8a38d;
+  --warm-soft-dark: #26231e;
+  --safe-dark: #9ab385;
+  --safe-ink-dark: #151811;
+  --safe-soft-dark: #1d251a;
+  --warn-dark: #d1b07b;
+  --warn-soft-dark: #29241a;
+  --danger-dark: #cf8a82;
+  --danger-ink-dark: #181211;
+  --danger-soft-dark: #2b1e1d;
+  --shadow-card-dark: 0 1px 2px rgb(0 0 0 / 0.34), 0 8px 24px rgb(0 0 0 / 0.24);
+  --shadow-card-hover-dark: 0 6px 16px rgb(0 0 0 / 0.4), 0 16px 36px rgb(0 0 0 / 0.3);
+  --shadow-sidebar-dark: 0 2px 8px rgb(0 0 0 / 0.34), 0 18px 44px rgb(0 0 0 / 0.34);
+  --shadow-dialog-dark: 0 24px 64px rgb(0 0 0 / 0.65);
   --scrollbar-track-dark: transparent;
-  --scrollbar-thumb-dark: #595349;
+  --scrollbar-thumb-dark: #4c5048;
 
   /* Default (light) semantic tokens */
   --surface: var(--surface-light);
@@ -176,8 +176,8 @@
 
   @media (prefers-color-scheme: dark) {
     :root {
-      --scrollbar-track: #151411;
-      --scrollbar-thumb: #f2ece0;
+      --scrollbar-track: #131413;
+      --scrollbar-thumb: #ecece8;
     }
   }
 }
@@ -355,12 +355,12 @@
   }
 
   :root:has(> head > meta[name="color-scheme"][content="dark"]) select {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b0a899' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239c9f96' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   }
 
   @media (prefers-color-scheme: dark) {
     :root:not(:has(> head > meta[name="color-scheme"][content="light"])) select {
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b0a899' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239c9f96' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
   }
 
@@ -1424,12 +1424,12 @@
     .rec-dot { animation: none; }
   }
 
-  /* Ambient backdrop for auth/login/setup — calm warm wash */
+  /* Ambient backdrop for auth/login/setup — calm neutral wash */
   .auth-backdrop {
     background-color: var(--surface);
     background-image:
-      radial-gradient(58rem 34rem at 18% -8%, color-mix(in oklab, var(--warm) 11%, transparent), transparent 62%),
-      radial-gradient(52rem 32rem at 86% 106%, color-mix(in oklab, var(--accent) 9%, transparent), transparent 60%);
+      radial-gradient(58rem 34rem at 18% -8%, color-mix(in oklab, var(--accent) 9%, transparent), transparent 62%),
+      radial-gradient(52rem 32rem at 86% 106%, color-mix(in oklab, var(--safe) 7%, transparent), transparent 60%);
   }
 
   /* 3-state theme segmented switcher */
@@ -1824,6 +1824,329 @@
     border-radius: 1.25rem;
     padding: 1.5rem;
     box-shadow: var(--shadow-card);
+  }
+
+  /* Full-width Settings layout with secondary inner sidebar */
+  .settings-shell {
+    display: grid;
+    gap: 1.25rem;
+    align-items: start;
+  }
+
+  @media (min-width: 1024px) {
+    .settings-shell {
+      grid-template-columns: 14.5rem minmax(0, 1fr);
+      gap: 1.5rem;
+    }
+  }
+
+  .settings-nav {
+    display: flex;
+    flex-direction: row;
+    gap: 0.35rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 0.4rem;
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 1.1rem;
+    box-shadow: var(--shadow-card);
+  }
+
+  .settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  @media (min-width: 1024px) {
+    .settings-nav {
+      position: sticky;
+      top: 0.5rem;
+      flex-direction: column;
+      gap: 0;
+      padding: 0.9rem 0.65rem;
+      overflow: visible;
+    }
+  }
+
+  .settings-nav-group {
+    display: flex;
+    flex-direction: row;
+    gap: 0.25rem;
+    flex: none;
+  }
+
+  @media (min-width: 1024px) {
+    .settings-nav-group {
+      flex-direction: column;
+      gap: 0.15rem;
+    }
+
+    .settings-nav-group + .settings-nav-group {
+      margin-top: 0.85rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border);
+    }
+  }
+
+  .settings-nav-label {
+    display: none;
+  }
+
+  @media (min-width: 1024px) {
+    .settings-nav-label {
+      display: block;
+      padding: 0 0.7rem 0.35rem;
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+    }
+  }
+
+  .settings-nav-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 40px;
+    padding: 0.45rem 0.75rem;
+    border-radius: 0.75rem;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 0.88rem;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+
+  @media (min-width: 1024px) {
+    .settings-nav-item {
+      width: 100%;
+    }
+  }
+
+  .settings-nav-item:hover {
+    background-color: var(--card-muted);
+    color: var(--ink);
+  }
+
+  .settings-nav-item[aria-selected="true"] {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    border-color: color-mix(in oklab, var(--accent) 22%, transparent);
+    font-weight: 600;
+  }
+
+  /* Full-width divided panel with optional internal sub-tabs */
+  .settings-panel {
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 1.25rem;
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .settings-row {
+    padding: 1.5rem;
+  }
+
+  @media (min-width: 640px) {
+    .settings-row {
+      padding: 1.6rem 1.85rem;
+    }
+  }
+
+  .settings-row + .settings-row {
+    border-top: 1px solid var(--border);
+  }
+
+  .subtabs {
+    display: flex;
+    gap: 0.2rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 0 1.25rem;
+    border-bottom: 1px solid var(--border);
+    background-color: var(--surface-elevated);
+  }
+
+  @media (min-width: 640px) {
+    .subtabs {
+      padding: 0 1.6rem;
+    }
+  }
+
+  .subtabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .subtab-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex: none;
+    min-height: 46px;
+    padding: 0.55rem 0.85rem;
+    font-size: 0.87rem;
+    font-weight: 500;
+    color: var(--ink-muted);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: color 0.15s ease;
+  }
+
+  .subtab-btn:hover {
+    color: var(--ink);
+  }
+
+  .subtab-btn[aria-selected="true"] {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .subtab-btn[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0.25rem 0;
+    border-block-end: 2px solid var(--accent);
+    border-radius: 9999px;
+  }
+
+  /* Quiet status dot (always paired with explicit text) */
+  .status-dot {
+    display: inline-block;
+    width: 0.46rem;
+    height: 0.46rem;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background-color: var(--ink-muted);
+  }
+
+  .status-dot-safe { background-color: var(--safe); }
+  .status-dot-warn { background-color: var(--warn); }
+  .status-dot-danger { background-color: var(--danger); }
+  .status-dot-accent { background-color: var(--accent); }
+  .status-dot-neutral { background-color: var(--border-strong); }
+
+  /* Horizontal connected simulation stepper */
+  .sim-stepper {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  @media (min-width: 768px) {
+    .sim-stepper {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0;
+    }
+  }
+
+  .sim-step {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+  }
+
+  @media (min-width: 768px) {
+    .sim-step {
+      flex-direction: column;
+      text-align: center;
+      gap: 0.5rem;
+      padding-inline: 0.35rem;
+    }
+
+    .sim-step:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      top: 1.05rem;
+      left: calc(50% + 1.35rem);
+      right: calc(-50% + 1.35rem);
+      height: 1.5px;
+      background-color: var(--border);
+    }
+
+    .sim-step.is-done:not(:last-child)::after {
+      background-color: var(--safe);
+    }
+  }
+
+  .sim-step-node {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.1rem;
+    height: 2.1rem;
+    border-radius: 9999px;
+    border: 1.5px solid var(--border-strong);
+    background-color: var(--card);
+    color: var(--ink-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+    flex-shrink: 0;
+    transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .sim-step.is-done .sim-step-node {
+    border-color: var(--safe);
+    background-color: var(--safe-soft);
+    color: var(--safe);
+  }
+
+  .sim-step.is-current .sim-step-node {
+    border-color: var(--accent);
+    background-color: var(--accent);
+    color: var(--accent-ink);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 20%, transparent);
+  }
+
+  .sim-step-label {
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--ink-muted);
+    line-height: 1.25;
+  }
+
+  .sim-step.is-done .sim-step-label {
+    color: var(--ink);
+  }
+
+  .sim-step.is-current .sim-step-label {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Selectable radio-like mode card for modals */
+  .choice-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.95rem 1rem;
+    border-radius: 0.95rem;
+    border: 1.5px solid var(--border);
+    background-color: var(--surface-elevated);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .choice-card:hover {
+    border-color: var(--border-strong);
+    background-color: var(--card-muted);
+  }
+
+  .choice-card[aria-checked="true"] {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
   }
 
   .visually-hidden {

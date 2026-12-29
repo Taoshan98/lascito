@@ -711,4 +711,16 @@ export const fr: MessageDict = {
   uploadSummaryAllOk: '{count} fichiers ajoutés à l’enveloppe.',
   uploadSummaryPartial: '{ok} sur {total} fichiers ajoutés ({failed} en erreur).',
   uploadSummaryCancelled: 'Envoi annulé ({ok} enregistrés).',
+
+  settingsGroupGeneral: 'Général',
+  settingsGroupChannels: 'Canaux et copies',
+  settingsGroupAccount: 'Compte',
+  secSubTabAccess: 'Mot de passe et 2FA',
+  guardiansSubTabList: 'Contacts',
+  guardiansSubTabVerify: 'Vérification périodique',
+  devicesConfiguredStat: 'Configurés',
+  devicesActiveStat: 'Actifs',
+  devicesLastSignalStat: 'Dernier signal',
+  addDeviceModalTitle: 'Ajouter un appareil',
+  simEmptyHint: 'Lancez la simulation pour parcourir étape par étape les rappels, alertes aux proches de confiance et aperçus des enveloppes.',
 };

@@ -712,4 +712,17 @@ export const en: MessageDict = {
   uploadSummaryAllOk: '{count} files added to the envelope.',
   uploadSummaryPartial: '{ok} of {total} files added ({failed} failed).',
   uploadSummaryCancelled: 'Upload cancelled ({ok} saved).',
+
+  // v1.2.2 Full-width Settings Sidebar, Sub-tabs, Devices & Simulation Redesign
+  settingsGroupGeneral: 'General',
+  settingsGroupChannels: 'Channels & backups',
+  settingsGroupAccount: 'Account',
+  secSubTabAccess: 'Password & 2FA',
+  guardiansSubTabList: 'Contacts',
+  guardiansSubTabVerify: 'Periodic check',
+  devicesConfiguredStat: 'Configured',
+  devicesActiveStat: 'Active',
+  devicesLastSignalStat: 'Last signal',
+  addDeviceModalTitle: 'Add device',
+  simEmptyHint: 'Start a simulation to step through reminders, trusted-contact notices, and recipient envelope previews.',
 };

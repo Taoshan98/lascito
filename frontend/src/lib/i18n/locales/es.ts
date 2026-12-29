@@ -711,4 +711,16 @@ export const es: MessageDict = {
   uploadSummaryAllOk: '{count} archivos añadidos al sobre.',
   uploadSummaryPartial: '{ok} de {total} archivos añadidos ({failed} con error).',
   uploadSummaryCancelled: 'Subida cancelada ({ok} guardados).',
+
+  settingsGroupGeneral: 'General',
+  settingsGroupChannels: 'Canales y copias',
+  settingsGroupAccount: 'Cuenta',
+  secSubTabAccess: 'Contraseña y 2FA',
+  guardiansSubTabList: 'Contactos',
+  guardiansSubTabVerify: 'Verificación periódica',
+  devicesConfiguredStat: 'Configurados',
+  devicesActiveStat: 'Activos',
+  devicesLastSignalStat: 'Última señal',
+  addDeviceModalTitle: 'Añadir dispositivo',
+  simEmptyHint: 'Inicia la simulación para revisar paso a paso los recordatorios, avisos a contactos de confianza y vistas previas de los sobres.',
 };

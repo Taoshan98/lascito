@@ -3,8 +3,8 @@
     .bg { fill: #586534; }
     .fg { stroke: #fbf9f2; }
     @media (prefers-color-scheme: dark) {
-      .bg { fill: #1c1a16; }
-      .fg { stroke: #d4a373; }
+      .bg { fill: #191a18; }
+      .fg { stroke: #a6b788; }
     }
   </style>
   <rect class="bg" width="64" height="64" rx="16" />

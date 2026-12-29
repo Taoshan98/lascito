@@ -711,4 +711,16 @@ export const pt: MessageDict = {
   uploadSummaryAllOk: '{count} arquivos adicionados ao envelope.',
   uploadSummaryPartial: '{ok} de {total} arquivos adicionados ({failed} falharam).',
   uploadSummaryCancelled: 'Envio cancelado ({ok} salvos).',
+
+  settingsGroupGeneral: 'Geral',
+  settingsGroupChannels: 'Canais e cópias',
+  settingsGroupAccount: 'Conta',
+  secSubTabAccess: 'Senha e 2FA',
+  guardiansSubTabList: 'Contatos',
+  guardiansSubTabVerify: 'Verificação periódica',
+  devicesConfiguredStat: 'Configurados',
+  devicesActiveStat: 'Ativos',
+  devicesLastSignalStat: 'Último sinal',
+  addDeviceModalTitle: 'Adicionar dispositivo',
+  simEmptyHint: 'Inicie a simulação para acompanhar passo a passo os lembretes, avisos aos contatos de confiança e prévias dos envelopes.',
 };

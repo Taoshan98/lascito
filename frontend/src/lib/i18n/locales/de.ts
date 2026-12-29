@@ -711,4 +711,16 @@ export const de: MessageDict = {
   uploadSummaryAllOk: '{count} Dateien zum Umschlag hinzugefügt.',
   uploadSummaryPartial: '{ok} von {total} Dateien hinzugefügt ({failed} fehlgeschlagen).',
   uploadSummaryCancelled: 'Upload abgebrochen ({ok} gespeichert).',
+
+  settingsGroupGeneral: 'Allgemein',
+  settingsGroupChannels: 'Kanäle & Backups',
+  settingsGroupAccount: 'Konto',
+  secSubTabAccess: 'Passwort & 2FA',
+  guardiansSubTabList: 'Kontakte',
+  guardiansSubTabVerify: 'Regelmäßige Prüfung',
+  devicesConfiguredStat: 'Eingerichtet',
+  devicesActiveStat: 'Aktiv',
+  devicesLastSignalStat: 'Letztes Signal',
+  addDeviceModalTitle: 'Gerät hinzufügen',
+  simEmptyHint: 'Starten Sie die Simulation, um Erinnerungen, Hinweise an Vertrauenspersonen und Umschlag-Vorschauen Schritt für Schritt zu prüfen.',
 };

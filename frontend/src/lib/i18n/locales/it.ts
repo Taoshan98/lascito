@@ -728,6 +728,19 @@ export const it = {
   uploadSummaryAllOk: '{count} file aggiunti alla busta.',
   uploadSummaryPartial: '{ok} di {total} file aggiunti ({failed} non riusciti).',
   uploadSummaryCancelled: 'Caricamento interrotto ({ok} salvati).',
+
+  // v1.2.2 Full-width Settings Sidebar, Sub-tabs, Devices & Simulation Redesign
+  settingsGroupGeneral: 'Generale',
+  settingsGroupChannels: 'Canali e copie',
+  settingsGroupAccount: 'Account',
+  secSubTabAccess: 'Password e 2FA',
+  guardiansSubTabList: 'Contatti',
+  guardiansSubTabVerify: 'Verifica periodica',
+  devicesConfiguredStat: 'Configurati',
+  devicesActiveStat: 'Attivi',
+  devicesLastSignalStat: 'Ultimo segnale',
+  addDeviceModalTitle: 'Aggiungi dispositivo',
+  simEmptyHint: 'Avvia la simulazione per vedere passo dopo passo i promemoria, l’avviso ai contatti fidati e l’anteprima delle buste.',
 } as const;
 
 export type DictKey = keyof typeof it;

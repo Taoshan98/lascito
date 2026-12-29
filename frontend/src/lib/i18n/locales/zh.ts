@@ -711,4 +711,16 @@ export const zh: MessageDict = {
   uploadSummaryAllOk: '已将 {count} 个文件添加到信封。',
   uploadSummaryPartial: '已添加 {ok} / {total} 个文件（{failed} 个失败）。',
   uploadSummaryCancelled: '已取消上传（已保存 {ok} 个）。',
+
+  settingsGroupGeneral: '常规',
+  settingsGroupChannels: '渠道与备份',
+  settingsGroupAccount: '账户',
+  secSubTabAccess: '密码与 2FA',
+  guardiansSubTabList: '联系人',
+  guardiansSubTabVerify: '定期核验',
+  devicesConfiguredStat: '已配置',
+  devicesActiveStat: '已启用',
+  devicesLastSignalStat: '最近信号',
+  addDeviceModalTitle: '添加设备',
+  simEmptyHint: '启动模拟以分步查看提醒、可信联系人通知以及收件人信封预览。',
 };
