@@ -3,6 +3,8 @@
   import {
     HeartPulse,
     LogOut,
+    PanelLeftClose,
+    PanelLeftOpen,
     Play,
     Settings,
     ShieldCheck,
@@ -49,6 +51,16 @@
   let oidcEnabled = $state(false);
   let oidcProviderName = $state('SSO');
   let owner = $state<OwnerInfo | null>(null);
+  let sidebarCollapsed = $state(false);
+
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    try {
+      localStorage.setItem('lascito_sidebar_collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function navigate(next: string) {
     const u = new URL(next, window.location.origin);
@@ -116,6 +128,11 @@
   }
 
   onMount(() => {
+    try {
+      sidebarCollapsed = localStorage.getItem('lascito_sidebar_collapsed') === '1';
+    } catch {
+      // ignore storage errors
+    }
     const onPop = () => {
       urlPath = window.location.pathname;
       urlSearch = window.location.search;
@@ -185,21 +202,39 @@
     onLogin={refreshStatus}
   />
 {:else}
-  <div class="app-shell">
+  <div class={['app-shell', sidebarCollapsed && 'sidebar-collapsed']}>
     <!-- Desktop sticky full-height sidebar -->
     <aside class="app-sidebar">
-      <div class="space-y-6">
-        <button
-          type="button"
-          class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight cursor-pointer bg-transparent border-0 px-2 py-1 rounded-xl"
-          style="color: var(--ink)"
-          onclick={() => navigate('/')}
-        >
-          <span class="brand-mark">
-            <LascitoLogo size={20} />
-          </span>
-          <span>{t(locale, 'brand')}</span>
-        </button>
+      <div class="space-y-6 w-full">
+        <div class="sidebar-brand-row flex items-center justify-between gap-1 px-1">
+          <button
+            type="button"
+            class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight cursor-pointer bg-transparent border-0 px-1.5 py-1 rounded-xl min-w-0"
+            style="color: var(--ink)"
+            title={t(locale, 'brand')}
+            onclick={() => navigate('/')}
+          >
+            <span class="brand-mark">
+              <LascitoLogo size={20} />
+            </span>
+            <span class="sidebar-text truncate">{t(locale, 'brand')}</span>
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-ghost btn-icon shrink-0"
+            style="min-width: 34px; min-height: 34px; padding: 0.35rem;"
+            aria-label={sidebarCollapsed ? t(locale, 'expandSidebar') : t(locale, 'collapseSidebar')}
+            title={sidebarCollapsed ? t(locale, 'expandSidebar') : t(locale, 'collapseSidebar')}
+            onclick={toggleSidebar}
+          >
+            {#if sidebarCollapsed}
+              <PanelLeftOpen size={16} strokeWidth={1.8} aria-hidden="true" />
+            {:else}
+              <PanelLeftClose size={16} strokeWidth={1.8} aria-hidden="true" />
+            {/if}
+          </button>
+        </div>
 
         <nav aria-label="Primary" class="space-y-1">
           {#each navItems as item}
@@ -208,43 +243,47 @@
               type="button"
               class="sidebar-link"
               aria-current={item.active ? 'page' : undefined}
+              aria-label={item.label}
+              title={sidebarCollapsed ? item.label : undefined}
               onclick={() => navigate(item.p)}
             >
-              <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
-              <span>{item.label}</span>
+              <Icon size={18} strokeWidth={1.8} class="shrink-0" aria-hidden="true" />
+              <span class="sidebar-text truncate">{item.label}</span>
             </button>
           {/each}
         </nav>
       </div>
 
-      <div class="space-y-3">
-        <ThemeSwitcher {locale} />
+      <div class="sidebar-footer space-y-3">
+        {#if !sidebarCollapsed}
+          <ThemeSwitcher {locale} />
+        {/if}
         <div class="sidebar-profile">
-        <button
-          type="button"
-          class="sidebar-profile-btn"
-          aria-current={urlPath === '/settings' && settingsTab === 'profile' ? 'page' : undefined}
-          aria-label={t(locale, 'openProfile')}
-          title={t(locale, 'tabProfile')}
-          onclick={() => navigate('/settings?tab=profile')}
-        >
-          <span class="avatar w-9 h-9 text-xs" aria-hidden="true">{initials(owner?.username ?? 'U')}</span>
-          <span class="min-w-0 flex-1">
-            <span class="block text-sm font-semibold truncate" style="color: var(--ink)">{owner?.username ?? ''}</span>
-            <span class="block text-xs truncate" style="color: var(--ink-muted)">{owner?.email ?? ''}</span>
-          </span>
-        </button>
+          <button
+            type="button"
+            class="sidebar-profile-btn"
+            aria-current={urlPath === '/settings' && settingsTab === 'profile' ? 'page' : undefined}
+            aria-label={t(locale, 'openProfile')}
+            title={t(locale, 'tabProfile')}
+            onclick={() => navigate('/settings?tab=profile')}
+          >
+            <span class="avatar w-9 h-9 text-xs" aria-hidden="true">{initials(owner?.username ?? 'U')}</span>
+            <span class="sidebar-text min-w-0 flex-1">
+              <span class="block text-sm font-semibold truncate" style="color: var(--ink)">{owner?.username ?? ''}</span>
+              <span class="block text-xs truncate" style="color: var(--ink-muted)">{owner?.email ?? ''}</span>
+            </span>
+          </button>
 
-        <button
-          type="button"
-          class="btn btn-ghost btn-icon shrink-0"
-          aria-label={t(locale, 'logout')}
-          title={t(locale, 'logout')}
-          onclick={logout}
-        >
-          <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
-        </button>
-      </div>
+          <button
+            type="button"
+            class="btn btn-ghost btn-icon shrink-0"
+            aria-label={t(locale, 'logout')}
+            title={t(locale, 'logout')}
+            onclick={logout}
+          >
+            <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </aside>
 

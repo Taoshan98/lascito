@@ -741,6 +741,32 @@ export const it = {
   devicesLastSignalStat: 'Ultimo segnale',
   addDeviceModalTitle: 'Aggiungi dispositivo',
   simEmptyHint: 'Avvia la simulazione per vedere passo dopo passo i promemoria, l’avviso ai contatti fidati e l’anteprima delle buste.',
+
+  // v1.2.3 Collapsible Sidebar, Short Tabs, Search & Table Columns
+  collapseSidebar: 'Comprimi menu',
+  expandSidebar: 'Espandi menu',
+  tabLabelContacts: 'Contatti',
+  tabLabelBackup: 'Backup',
+  subTabEmail: 'Email',
+  subTabChannels: 'Altri canali',
+  channelsShortDesc: 'Notifiche push e webhook esterni, inclusi ntfy, Gotify, Discord, Slack e Apprise.',
+  subTabCloudS3: 'Cloud S3',
+  subTabUsbKit: 'Kit USB',
+  subTabPassword: 'Password',
+  subTab2fa: '2FA',
+  subTabPasskeys: 'Passkey',
+  subTabSso: 'SSO',
+  subTabList: 'Elenco',
+  subTabVerify: 'Verifiche',
+  subTabDevices: 'Dispositivi',
+  subTabSignals: 'Segnali',
+  searchPlaceholder: 'Cerca…',
+  filterAll: 'Tutti',
+  noFilterMatches: 'Nessun risultato per i filtri selezionati.',
+  colType: 'Tipo',
+  colTitle: 'Titolo',
+  colDetails: 'Dettagli',
+  colActions: 'Azioni',
 } as const;
 
 export type DictKey = keyof typeof it;
