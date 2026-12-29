@@ -19,6 +19,7 @@
     Mic,
     Pencil,
     Plus,
+    Search,
     Trash2,
     Upload,
     X,
@@ -88,6 +89,8 @@
 
   let rec = $state<RecipientDetail | null>(null);
   let items = $state<Item[]>([]);
+  let itemSearch = $state('');
+  let itemTypeFilter = $state('all');
   let error = $state('');
   let feedback = $state('');
   let busy = $state(false);
@@ -835,6 +838,20 @@
     }
     return String(decoded.payload.url || decoded.payload.notes || '').slice(0, 110);
   }
+
+  let isItemsFiltered = $derived(itemSearch.trim().length > 0 || itemTypeFilter !== 'all');
+
+  let filteredItems = $derived.by(() => {
+    const q = itemSearch.trim().toLowerCase();
+    return items.filter((item) => {
+      if (itemTypeFilter !== 'all' && item.item_type !== itemTypeFilter) return false;
+      if (!q) return true;
+      const title = displayItemTitle(item).toLowerCase();
+      const preview = itemPreviewLine(item).toLowerCase();
+      const typeLabel = formatItemType(item.item_type, locale).toLowerCase();
+      return title.includes(q) || preview.includes(q) || typeLabel.includes(q);
+    });
+  });
 </script>
 
 <div class="space-y-5">
@@ -941,26 +958,31 @@
     <div class="card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div class="flex items-center gap-4 min-w-0">
         <span class="avatar w-12 h-12 text-base" aria-hidden="true">{initials(rec.name)}</span>
-        <div class="space-y-1.5 min-w-0">
-          <h1 class="text-xl sm:text-2xl font-bold truncate">{rec.name}</h1>
-          <p class="text-sm truncate" style="color: var(--ink-muted)">{rec.email}</p>
-          <div class="flex flex-wrap items-center gap-2 pt-0.5">
-            <span class="pill pill-accent">{tier.name}</span>
-            <span class="pill pill-neutral">{rec.locale.toUpperCase()}</span>
+        <div class="space-y-1 min-w-0">
+          <h1 class="text-xl sm:text-2xl font-semibold truncate">{rec.name}</h1>
+          <p class="text-sm flex flex-wrap items-center gap-x-2.5 gap-y-1" style="color: var(--ink-muted)">
+            <span class="truncate">{rec.email}</span>
+            <span aria-hidden="true">·</span>
+            <span>{tier.name}</span>
+            <span aria-hidden="true">·</span>
+            <span class="uppercase">{rec.locale}</span>
             {#if rec.security_tier === 'silent_link' && rec.has_pin}
-              <span class="pill pill-neutral">
+              <span aria-hidden="true">·</span>
+              <span class="inline-flex items-center gap-1">
                 <Lock size={11} strokeWidth={2} aria-hidden="true" />
                 <span>{t(locale, 'pinActive')}</span>
               </span>
             {/if}
             {#if rec.delivery_delay_days > 0}
-              <span class="pill pill-neutral tabular-nums">
-                <Clock size={12} strokeWidth={2} aria-hidden="true" />
-                <span>+{rec.delivery_delay_days}</span>
-              </span>
+              <span aria-hidden="true">·</span>
+              <span class="tabular-nums">+{rec.delivery_delay_days}</span>
             {/if}
-            <span class="pill pill-{st.tone}">{st.label}</span>
-          </div>
+            <span aria-hidden="true">·</span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="status-dot status-dot-{st.tone}" aria-hidden="true"></span>
+              <span>{st.label}</span>
+            </span>
+          </p>
         </div>
       </div>
 
@@ -1142,10 +1164,32 @@
       <input type="file" multiple class="visually-hidden" disabled={uploading} onchange={handleFileUpload} />
     </label>
 
-    <!-- Envelope items -->
-    <div class="{items.length > 0 ? 'grid gap-3 2xl:grid-cols-2' : 'space-y-3'}">
+    <!-- Envelope items table with search & type filter -->
+    <section class="settings-panel">
+      {#if items.length > 0}
+        <div class="settings-row">
+          <div class="filter-bar">
+            <div class="search-input-wrap">
+              <Search size={15} strokeWidth={1.85} class="search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                placeholder={t(locale, 'searchPlaceholder')}
+                aria-label={t(locale, 'searchPlaceholder')}
+                bind:value={itemSearch}
+              />
+            </div>
+            <select aria-label={t(locale, 'colType')} bind:value={itemTypeFilter}>
+              <option value="all">{t(locale, 'filterAll')}</option>
+              <option value="letter">{formatItemType('letter', locale)}</option>
+              <option value="external_ref">{formatItemType('external_ref', locale)}</option>
+              <option value="managed_media">{formatItemType('managed_media', locale)}</option>
+            </select>
+          </div>
+        </div>
+      {/if}
+
       {#if items.length === 0}
-        <div class="card empty-state py-10">
+        <div class="empty-state py-12 px-6">
           <div
             class="inline-flex h-12 w-12 items-center justify-center rounded-2xl"
             style="background-color: var(--card-muted); color: var(--ink-muted)"
@@ -1153,97 +1197,127 @@
           >
             <FileText size={22} strokeWidth={1.7} />
           </div>
-          <h2 class="text-base font-bold">{t(locale, 'emptyEnvelopeTitle')}</h2>
+          <h2 class="text-base font-semibold">{t(locale, 'emptyEnvelopeTitle')}</h2>
           <p class="text-sm max-w-sm" style="color: var(--ink-muted)">{t(locale, 'emptyEnvelopeDesc')}</p>
           <button type="button" class="btn btn-secondary btn-sm mt-1" onclick={() => templateDialog?.showModal()}>
-            <LayoutTemplate size={15} strokeWidth={1.9} aria-hidden="true" />
+            <LayoutTemplate size={15} strokeWidth={1.85} aria-hidden="true" />
             <span>{t(locale, 'useTemplateBtn')}</span>
           </button>
         </div>
+      {:else if filteredItems.length === 0}
+        <div class="settings-row">
+          <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noFilterMatches')}</p>
+        </div>
       {:else}
-        {#each items as item, idx}
-          {const preview = $derived(itemPreviewLine(item))}
-          {const lockedDisplay = $derived(item.is_client_encrypted ? !(isDekE2ee && unlockedDek) : rec.security_tier === 'split_channel' && !tier2Unlocked)}
-          <div class="card p-4 sm:p-5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-4">
-            <div class="flex items-start gap-3.5 min-w-0 flex-1">
-              <span
-                class="inline-flex h-10 w-10 items-center justify-center rounded-xl shrink-0"
-                style="background-color: var(--card-muted); color: var(--accent)"
-                aria-hidden="true"
-              >
-                {#if item.item_type === 'letter'}
-                  <FileText size={18} strokeWidth={1.8} />
-                {:else if item.item_type === 'external_ref'}
-                  <Link2 size={18} strokeWidth={1.8} />
-                {:else if item.content_type?.startsWith('image/')}
-                  <Image size={18} strokeWidth={1.8} />
-                {:else}
-                  <Archive size={18} strokeWidth={1.8} />
-                {/if}
-              </span>
-              <div class="min-w-0 space-y-0.5">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="text-xs font-semibold" style="color: var(--ink-muted)">{formatItemType(item.item_type, locale)}</span>
-                  {#if lockedDisplay}
-                    <span class="pill pill-neutral py-0 px-2 text-[0.7rem]">
-                      <Lock size={11} strokeWidth={2} aria-hidden="true" />
-                      <span>{t(locale, 'protectedContent')}</span>
-                    </span>
-                  {/if}
-                </div>
-                <h3 class="font-semibold text-base truncate">{displayItemTitle(item)}</h3>
-                {#if preview}
-                  <p class="text-xs truncate" style="color: var(--ink-muted)">{preview}</p>
-                {/if}
-              </div>
-            </div>
-
-            <div class="flex items-center gap-1.5 shrink-0">
-              {#if canEditItem(item)}
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-icon"
-                  aria-label={t(locale, 'edit')}
-                  title={t(locale, 'edit')}
-                  onclick={() => (item.item_type === 'letter' ? openEditLetter(item) : openEditRef(item))}
-                >
-                  <Pencil size={15} strokeWidth={1.9} aria-hidden="true" />
-                </button>
-              {/if}
-              <button
-                type="button"
-                class="btn btn-ghost btn-icon"
-                aria-label={t(locale, 'moveUp')}
-                title={t(locale, 'moveUp')}
-                disabled={idx === 0}
-                onclick={() => moveItem(idx, -1)}
-              >
-                <ArrowUp size={16} strokeWidth={1.9} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-icon"
-                aria-label={t(locale, 'moveDown')}
-                title={t(locale, 'moveDown')}
-                disabled={idx === items.length - 1}
-                onclick={() => moveItem(idx, 1)}
-              >
-                <ArrowDown size={16} strokeWidth={1.9} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="btn btn-danger-soft btn-icon"
-                aria-label={t(locale, 'delete')}
-                title={t(locale, 'delete')}
-                onclick={() => removeItem(item.id)}
-              >
-                <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
-              </button>
-            </div>
+        <div class="settings-row pt-0">
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div tabindex="0" role="region" aria-label={rec.name} class="table-wrapper">
+            <table class="responsive-table">
+              <thead>
+                <tr>
+                  <th>{t(locale, 'colType')}</th>
+                  <th>{t(locale, 'colTitle')}</th>
+                  <th>{t(locale, 'colDetails')}</th>
+                  <th class="text-right">{t(locale, 'colActions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each filteredItems as item, idx (item.id)}
+                  {const preview = $derived(itemPreviewLine(item))}
+                  {const lockedDisplay = $derived(item.is_client_encrypted ? !(isDekE2ee && unlockedDek) : rec.security_tier === 'split_channel' && !tier2Unlocked)}
+                  <tr>
+                    <td data-label={t(locale, 'colType')} class="whitespace-nowrap">
+                      <span class="inline-flex items-center gap-2 text-xs font-medium" style="color: var(--ink-muted)">
+                        {#if item.item_type === 'letter'}
+                          <FileText size={15} strokeWidth={1.8} style="color: var(--accent)" aria-hidden="true" />
+                        {:else if item.item_type === 'external_ref'}
+                          <Link2 size={15} strokeWidth={1.8} style="color: var(--accent)" aria-hidden="true" />
+                        {:else if item.content_type?.startsWith('image/')}
+                          <Image size={15} strokeWidth={1.8} style="color: var(--accent)" aria-hidden="true" />
+                        {:else}
+                          <Archive size={15} strokeWidth={1.8} style="color: var(--accent)" aria-hidden="true" />
+                        {/if}
+                        <span>{formatItemType(item.item_type, locale)}</span>
+                      </span>
+                    </td>
+                    <td data-label={t(locale, 'colTitle')} class="min-w-[14rem] max-w-[32rem]">
+                      <div class="space-y-0.5 min-w-0">
+                        <div class="font-medium text-sm flex items-center gap-1.5 min-w-0">
+                          {#if lockedDisplay}
+                            <Lock size={12} strokeWidth={2} class="shrink-0" style="color: var(--ink-muted)" aria-hidden="true" />
+                          {/if}
+                          <span class="truncate">{displayItemTitle(item)}</span>
+                        </div>
+                        {#if preview && item.item_type !== 'managed_media'}
+                          <p class="text-xs truncate" style="color: var(--ink-muted)">{preview}</p>
+                        {/if}
+                      </div>
+                    </td>
+                    <td data-label={t(locale, 'colDetails')} class="text-xs whitespace-nowrap tabular-nums" style="color: var(--ink-muted)">
+                      {#if item.item_type === 'managed_media'}
+                        {formatBytes(item.plaintext_size)}
+                      {:else if item.include_in_email}
+                        <span class="inline-flex items-center gap-1">
+                          <Mail size={12} strokeWidth={1.8} aria-hidden="true" />
+                          <span>{t(locale, 'includeInEmailLabel')}</span>
+                        </span>
+                      {:else}
+                        —
+                      {/if}
+                    </td>
+                    <td data-label={t(locale, 'colActions')} class="whitespace-nowrap">
+                      <div class="flex items-center justify-end gap-1">
+                        {#if canEditItem(item)}
+                          <button
+                            type="button"
+                            class="btn btn-ghost btn-icon"
+                            aria-label={t(locale, 'edit')}
+                            title={t(locale, 'edit')}
+                            onclick={() => (item.item_type === 'letter' ? openEditLetter(item) : openEditRef(item))}
+                          >
+                            <Pencil size={15} strokeWidth={1.85} aria-hidden="true" />
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-icon"
+                          aria-label={t(locale, 'moveUp')}
+                          title={t(locale, 'moveUp')}
+                          disabled={isItemsFiltered || idx === 0}
+                          onclick={() => moveItem(idx, -1)}
+                        >
+                          <ArrowUp size={15} strokeWidth={1.85} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-icon"
+                          aria-label={t(locale, 'moveDown')}
+                          title={t(locale, 'moveDown')}
+                          disabled={isItemsFiltered || idx === items.length - 1}
+                          onclick={() => moveItem(idx, 1)}
+                        >
+                          <ArrowDown size={15} strokeWidth={1.85} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-icon"
+                          style="color: var(--danger)"
+                          aria-label={t(locale, 'delete')}
+                          title={t(locale, 'delete')}
+                          onclick={() => removeItem(item.id)}
+                        >
+                          <Trash2 size={15} strokeWidth={1.85} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
           </div>
-        {/each}
+        </div>
       {/if}
-    </div>
+    </section>
   {/if}
 </div>
 

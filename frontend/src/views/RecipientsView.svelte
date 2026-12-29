@@ -10,6 +10,7 @@
     Mail,
     Plus,
     Printer,
+    Search,
     Share2,
     Shield,
     Users,
@@ -42,6 +43,9 @@
   }
 
   let rows = $state<RecipientRow[]>([]);
+  let searchQuery = $state('');
+  let tierFilter = $state('all');
+  let statusFilter = $state('all');
   let error = $state('');
   let createError = $state('');
   let createDialog: HTMLDialogElement | undefined = $state();
@@ -264,6 +268,18 @@
   function delayLabel(days: number): string {
     return tf(locale, days === 1 ? 'delayDaysOne' : 'delayDaysMany', { n: days });
   }
+
+  let statusOptions = $derived(Array.from(new Set(rows.map((r) => r.status))).sort());
+
+  let filteredRows = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (tierFilter !== 'all' && r.security_tier !== tierFilter) return false;
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q);
+    });
+  });
 </script>
 
 <div class="space-y-6">
@@ -299,71 +315,100 @@
       </button>
     </div>
   {:else}
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-      {#each rows as r}
-        {const tier = $derived(formatTier(r.security_tier, locale))}
-        {const st = $derived(formatRecipientStatus(r.status, locale))}
-        {const TIcon = $derived(tierIcon(r.security_tier))}
-        <button
-          type="button"
-          class="card-interactive recipient-card group text-left flex flex-col justify-between gap-4 w-full"
-          onclick={() => navigate(`/recipients/${r.id}`)}
-        >
-          <div class="flex items-start justify-between gap-3 w-full">
-            <div class="flex items-center gap-3.5 min-w-0">
-              <span class="avatar" aria-hidden="true">{initials(r.name)}</span>
-              <div class="min-w-0">
-                <h2 class="font-bold text-base truncate" style="color: var(--ink)">{r.name}</h2>
-                <p class="text-sm truncate" style="color: var(--ink-muted)">{r.email}</p>
-              </div>
-            </div>
-            {#if r.status === 'active'}
-              <span
-                class="mt-2 h-2.5 w-2.5 rounded-full shrink-0"
-                style="background-color: var(--safe)"
-                title={st.label}
-                aria-label={st.label}
-              ></span>
-            {:else}
-              <span class="pill pill-{st.tone} shrink-0 text-[0.7rem] py-0.5 px-2">{st.label}</span>
-            {/if}
-          </div>
+    <div class="card p-4">
+      <div class="filter-bar">
+        <div class="search-input-wrap">
+          <Search size={15} strokeWidth={1.85} class="search-icon" aria-hidden="true" />
+          <input
+            type="search"
+            placeholder={t(locale, 'searchPlaceholder')}
+            aria-label={t(locale, 'searchPlaceholder')}
+            bind:value={searchQuery}
+          />
+        </div>
+        <select aria-label={t(locale, 'protectionLevel')} bind:value={tierFilter}>
+          <option value="all">{t(locale, 'filterAll')}</option>
+          {#each tierOptions as opt}
+            <option value={opt.val}>{opt.name}</option>
+          {/each}
+        </select>
+        {#if statusOptions.length > 1}
+          <select aria-label={t(locale, 'switchStatus')} bind:value={statusFilter}>
+            <option value="all">{t(locale, 'filterAll')}</option>
+            {#each statusOptions as stVal}
+              <option value={stVal}>{formatRecipientStatus(stVal, locale).label}</option>
+            {/each}
+          </select>
+        {/if}
+      </div>
+    </div>
 
-          <div class="pt-3.5 border-t flex flex-col gap-2.5 w-full" style="border-color: var(--border)">
-            <div class="flex items-center justify-between gap-2">
-              <span class="pill pill-accent py-0.5 px-2.5 text-xs">
-                <TIcon size={13} strokeWidth={1.9} aria-hidden="true" />
-                <span>{tier.name}</span>
+    {#if filteredRows.length === 0}
+      <div class="card empty-state py-10">
+        <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'noFilterMatches')}</p>
+      </div>
+    {:else}
+      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {#each filteredRows as r (r.id)}
+          {const tier = $derived(formatTier(r.security_tier, locale))}
+          {const st = $derived(formatRecipientStatus(r.status, locale))}
+          {const TIcon = $derived(tierIcon(r.security_tier))}
+          <button
+            type="button"
+            class="card-interactive recipient-card group text-left flex flex-col justify-between gap-4 w-full"
+            onclick={() => navigate(`/recipients/${r.id}`)}
+          >
+            <div class="flex items-start justify-between gap-3 w-full">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <span class="avatar" aria-hidden="true">{initials(r.name)}</span>
+                <div class="min-w-0">
+                  <h2 class="font-semibold text-base truncate" style="color: var(--ink)">{r.name}</h2>
+                  <p class="text-xs truncate" style="color: var(--ink-muted)">{r.email}</p>
+                </div>
+              </div>
+              <span class="inline-flex items-center gap-1.5 text-xs shrink-0 pt-1" style="color: var(--ink-muted)">
+                <span class="status-dot status-dot-{st.tone}" aria-hidden="true"></span>
+                <span>{st.label}</span>
               </span>
+            </div>
+
+            <div class="pt-3 border-t flex items-center justify-between gap-3 w-full" style="border-color: var(--border)">
+              <div class="space-y-1.5 min-w-0">
+                <div class="inline-flex items-center gap-1.5 text-xs font-medium" style="color: var(--ink)">
+                  <TIcon size={13} strokeWidth={1.85} style="color: var(--accent)" aria-hidden="true" />
+                  <span class="truncate">{tier.name}</span>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs" style="color: var(--ink-muted)">
+                  <span class="inline-flex items-center gap-1 tabular-nums">
+                    <FileText size={12} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{itemsLabel(r.item_count)}</span>
+                  </span>
+                  {#if r.delivery_delay_days > 0}
+                    <span class="inline-flex items-center gap-1 tabular-nums">
+                      <Clock size={12} strokeWidth={1.8} aria-hidden="true" />
+                      <span>{delayLabel(r.delivery_delay_days)}</span>
+                    </span>
+                  {/if}
+                  <span class="inline-flex items-center gap-1 uppercase">
+                    <Globe size={12} strokeWidth={1.8} aria-hidden="true" />
+                    <span>{r.locale}</span>
+                  </span>
+                </div>
+              </div>
+
               <ChevronRight
                 size={16}
-                strokeWidth={2}
+                strokeWidth={1.9}
                 class="shrink-0 transition-transform duration-150 group-hover:translate-x-0.5"
                 style="color: var(--ink-muted)"
                 aria-hidden="true"
               />
             </div>
-
-            <div class="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs" style="color: var(--ink-muted)">
-              <span class="inline-flex items-center gap-1 tabular-nums">
-                <FileText size={13} strokeWidth={1.8} aria-hidden="true" />
-                <span>{itemsLabel(r.item_count)}</span>
-              </span>
-              {#if r.delivery_delay_days > 0}
-                <span class="inline-flex items-center gap-1 tabular-nums">
-                  <Clock size={13} strokeWidth={1.8} aria-hidden="true" />
-                  <span>{delayLabel(r.delivery_delay_days)}</span>
-                </span>
-              {/if}
-              <span class="inline-flex items-center gap-1 uppercase">
-                <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
-                <span>{r.locale}</span>
-              </span>
-            </div>
-          </div>
-        </button>
-      {/each}
-    </div>
+          </button>
+        {/each}
+      </div>
+    {/if}
   {/if}
 </div>
 

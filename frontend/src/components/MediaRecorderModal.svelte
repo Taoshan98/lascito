@@ -226,7 +226,12 @@
   });
 </script>
 
-<dialog bind:this={dialogEl} {@attach modalDialog({ lightDismiss: false })} class="dialog-compact" aria-labelledby="rec-dlg-title">
+<dialog
+  bind:this={dialogEl}
+  {@attach modalDialog({ lightDismiss: false })}
+  class={captureMode === 'video' ? 'dialog-editor' : 'dialog-wide'}
+  aria-labelledby="rec-dlg-title"
+>
   <div class="dialog-header">
     <div class="flex items-center gap-2.5">
       <h1 id="rec-dlg-title" class="text-lg sm:text-xl font-bold">{t(locale, 'recorderTitle')}</h1>
@@ -311,13 +316,13 @@
           autoplay
           muted
           playsinline
-          class="w-full max-h-72 object-cover"
+          class="w-full aspect-video max-h-[62vh] object-contain"
           style="transform: scaleX(-1);"
         ></video>
       </div>
     {:else if phase === 'recording' || phase === 'paused'}
-      <div class="card-muted flex items-center justify-center gap-3 py-8">
-        <Mic size={28} strokeWidth={1.8} style="color: var(--accent)" aria-hidden="true" />
+      <div class="card-muted flex items-center justify-center gap-3 py-10">
+        <Mic size={30} strokeWidth={1.8} style="color: var(--accent)" aria-hidden="true" />
         <div class="space-y-0.5">
           <p class="font-semibold text-sm">
             {phase === 'recording' ? t(locale, 'recorderRecordingLabel') : t(locale, 'recorderPausedLabel')}
@@ -332,7 +337,7 @@
         <span class="field-label mb-0">{t(locale, 'recorderFileLabel')}</span>
         {#if captureMode === 'video'}
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video src={previewUrl} controls playsinline class="w-full max-h-72 rounded-xl"></video>
+          <video src={previewUrl} controls playsinline class="w-full aspect-video max-h-[62vh] bg-black rounded-xl"></video>
         {:else}
           <audio src={previewUrl} controls class="w-full"></audio>
         {/if}

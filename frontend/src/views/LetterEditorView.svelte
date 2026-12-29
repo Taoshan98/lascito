@@ -393,7 +393,7 @@
   }
 </script>
 
-<div class="mx-auto space-y-5 {mode === 'split' && !needsUnlock ? 'max-w-5xl' : 'max-w-3xl'}">
+<div class="w-full space-y-5">
   <!-- Clean Writing Room Top Bar -->
   <div class="flex flex-wrap items-center justify-between gap-3">
     <button type="button" class="btn btn-ghost btn-sm -ml-2" onclick={requestBack}>
