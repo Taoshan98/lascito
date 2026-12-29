@@ -24,6 +24,12 @@ import {
   type ShamirThresholdEnvelope,
 } from '../lib/shamir';
 import { buildDecryptedZip, sanitizeZipFilename, type ZipInputEntry } from '../lib/zip';
+import {
+  enhanceSanitizedMarkdown,
+  MD_ALLOWED_ATTRIBUTES,
+  MD_ALLOWED_ELEMENTS,
+  preprocessMarkdownHtml,
+} from '../lib/markdownFormat';
 
 interface ManifestItem {
   id: string;
@@ -78,58 +84,28 @@ function setError(msg: string) {
   }
 }
 
-const ALLOWED_ELEMENTS = [
-  'p',
-  'br',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'strong',
-  'b',
-  'em',
-  'i',
-  'u',
-  's',
-  'ul',
-  'ol',
-  'li',
-  'blockquote',
-  'code',
-  'pre',
-  'hr',
-  'a',
-];
-const ALLOWED_ATTRIBUTES = ['href', 'title', 'target', 'rel'];
-
 function renderMarkdownInto(node: HTMLElement, md: string) {
-  const rawHtml = marked.parse(md, { async: false, gfm: true, breaks: true }) as string;
+  const rawHtml = preprocessMarkdownHtml(
+    marked.parse(md, { async: false, gfm: true, breaks: true }) as string,
+  );
   const anyNode = node as unknown as {
     setHTML?: (input: string, opts?: { sanitizer?: { elements: string[]; attributes: string[] } }) => void;
   };
   if ('setHTML' in Element.prototype && typeof anyNode.setHTML === 'function') {
     anyNode.setHTML(rawHtml, {
-      sanitizer: { elements: ALLOWED_ELEMENTS, attributes: ALLOWED_ATTRIBUTES },
+      sanitizer: { elements: MD_ALLOWED_ELEMENTS, attributes: MD_ALLOWED_ATTRIBUTES },
     });
   } else {
     const clean = DOMPurify.sanitize(rawHtml, {
-      ALLOWED_TAGS: [...ALLOWED_ELEMENTS, '#text'],
-      ALLOWED_ATTR: ALLOWED_ATTRIBUTES,
+      ALLOWED_TAGS: [...MD_ALLOWED_ELEMENTS, '#text'],
+      ALLOWED_ATTR: MD_ALLOWED_ATTRIBUTES,
       ALLOW_ARIA_ATTR: false,
       ALLOW_DATA_ATTR: false,
       KEEP_CONTENT: false,
     });
     node.innerHTML = clean;
   }
-  for (const link of node.querySelectorAll('a[href]')) {
-    const href = link.getAttribute('href') || '';
-    if (!/^https?:\/\//i.test(href) && !/^mailto:/i.test(href)) {
-      link.removeAttribute('href');
-    } else {
-      link.setAttribute('rel', 'noopener noreferrer');
-      link.setAttribute('target', '_blank');
-    }
-  }
+  enhanceSanitizedMarkdown(node);
 }
 
 function parseXWingPayload(raw: string) {

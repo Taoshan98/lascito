@@ -10,9 +10,11 @@
     Eye,
     FileText,
     Image,
+    LayoutTemplate,
     Link2,
     Lock,
     Mail,
+    Mic,
     Pencil,
     Plus,
     Trash2,
@@ -21,6 +23,8 @@
   } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
+  import MarkdownEditor from '../components/MarkdownEditor.svelte';
+  import MediaRecorderModal from '../components/MediaRecorderModal.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import Skeleton from '../components/Skeleton.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
@@ -38,9 +42,9 @@
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
   import { formatItemType, formatRecipientStatus, formatTier, initials } from '../lib/labels';
-  import { renderSafeMarkdown } from '../lib/sanitize';
   import { getSessionDek, setSessionDek } from '../lib/sessionKeys';
   import { combineShares, parseShare, SHAMIR_KEY_CHECK_VALUE, type ShamirThresholdEnvelope } from '../lib/shamir';
+  import { getEnvelopeTemplates, type EnvelopeTemplate } from '../lib/templates';
 
   let {
     locale,
@@ -101,14 +105,15 @@
   let refDialog: HTMLDialogElement | undefined = $state();
   let editRecDialog: HTMLDialogElement | undefined = $state();
   let deleteRecDialog: HTMLDialogElement | undefined = $state();
+  let templateDialog: HTMLDialogElement | undefined = $state();
+  let recorderModal: { open: () => Promise<void> } | undefined = $state();
 
   // Letter composer state (create & edit)
   let editingLetterId = $state<string | null>(null);
   let letterTitle = $state('');
   let letterMarkdown = $state('');
   let letterIncludeEmail = $state(false);
-  let letterTab = $state<'write' | 'preview'>('write');
-  let letterPreviewEl: HTMLElement | undefined = $state();
+  let templatesList = $derived(getEnvelopeTemplates(locale));
 
   // Note / link state (create & edit)
   let editingRefId = $state<string | null>(null);
@@ -147,12 +152,6 @@
     if (isDekE2ee) return Boolean(unlockedDek);
     if (isXWing) return Boolean(xwingPubkey);
     return false;
-  });
-
-  $effect(() => {
-    if (letterPreviewEl) {
-      void renderSafeMarkdown(letterPreviewEl, letterMarkdown);
-    }
   });
 
   async function load(withPartB?: string) {
@@ -309,8 +308,29 @@
     letterTitle = '';
     letterMarkdown = '';
     letterIncludeEmail = false;
-    letterTab = 'write';
     letterDialog?.showModal();
+  }
+
+  async function applyTemplate(tpl: EnvelopeTemplate) {
+    await closeDialog(templateDialog);
+    editingLetterId = null;
+    letterTitle = tpl.title;
+    letterMarkdown = tpl.markdown;
+    letterIncludeEmail = false;
+    letterDialog?.showModal();
+  }
+
+  function templateCategoryLabel(cat: EnvelopeTemplate['category']): string {
+    switch (cat) {
+      case 'finance':
+        return t(locale, 'tplCatFinance');
+      case 'digital':
+        return t(locale, 'tplCatDigital');
+      case 'legal':
+        return t(locale, 'tplCatLegal');
+      case 'personal':
+        return t(locale, 'tplCatPersonal');
+    }
   }
 
   function openEditLetter(item: Item) {
@@ -320,7 +340,6 @@
     letterTitle = decoded.title;
     letterMarkdown = String(decoded.payload.markdown ?? '');
     letterIncludeEmail = Boolean(item.include_in_email);
-    letterTab = 'write';
     letterDialog?.showModal();
   }
 
@@ -939,12 +958,20 @@
         <FileText size={16} strokeWidth={1.8} aria-hidden="true" />
         <span>{t(locale, 'addLetter')}</span>
       </button>
+      <button type="button" class="btn btn-secondary" onclick={() => templateDialog?.showModal()}>
+        <LayoutTemplate size={16} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t(locale, 'useTemplateBtn')}</span>
+      </button>
       <button type="button" class="btn btn-secondary" onclick={openNewRef}>
         <Plus size={16} strokeWidth={2} aria-hidden="true" />
         <Link2 size={16} strokeWidth={1.8} aria-hidden="true" />
         <span>{t(locale, 'addExternalRef')}</span>
       </button>
-      <label class="btn btn-secondary col-span-2 sm:col-span-1 {uploading ? 'opacity-60 pointer-events-none' : ''}">
+      <button type="button" class="btn btn-secondary" disabled={uploading} onclick={() => recorderModal?.open()}>
+        <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
+        <span>{t(locale, 'recordMediaBtn')}</span>
+      </button>
+      <label class={['btn btn-secondary col-span-2 sm:col-span-1', uploading && 'opacity-60 pointer-events-none']}>
         <Upload size={16} strokeWidth={1.8} aria-hidden="true" />
         <span>{uploading ? t(locale, 'uploading') : t(locale, 'uploadMedia')}</span>
         <input type="file" class="visually-hidden" disabled={uploading} onchange={handleFileUpload} />
@@ -964,6 +991,10 @@
           </div>
           <h2 class="text-base font-bold">{t(locale, 'emptyEnvelopeTitle')}</h2>
           <p class="text-sm max-w-sm" style="color: var(--ink-muted)">{t(locale, 'emptyEnvelopeDesc')}</p>
+          <button type="button" class="btn btn-secondary btn-sm mt-1" onclick={() => templateDialog?.showModal()}>
+            <LayoutTemplate size={15} strokeWidth={1.9} aria-hidden="true" />
+            <span>{t(locale, 'useTemplateBtn')}</span>
+          </button>
         </div>
       {:else}
         {#each items as item, idx}
@@ -1087,41 +1118,13 @@
         {/if}
       </div>
 
-      <div class="space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <div class="seg-toggle lg:hidden" role="group" aria-label={t(locale, 'writeTab')}>
-            <button type="button" class="seg-btn" aria-pressed={letterTab === 'write'} onclick={() => (letterTab = 'write')}>
-              {t(locale, 'writeTab')}
-            </button>
-            <button type="button" class="seg-btn" aria-pressed={letterTab === 'preview'} onclick={() => (letterTab = 'preview')}>
-              {t(locale, 'previewTab')}
-            </button>
-          </div>
-          <span class="text-xs hidden sm:inline" style="color: var(--ink-muted)">{t(locale, 'markdownHint')}</span>
-        </div>
-
-        <div class="grid gap-4 lg:grid-cols-2 lg:gap-5">
-          <div class="{letterTab === 'write' ? 'block' : 'hidden lg:block'} space-y-1.5">
-            <label for="lt-md" class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'writeTab')}</label>
-            <textarea
-              id="lt-md"
-              rows="10"
-              placeholder={t(locale, 'letterPlaceholder')}
-              required
-              bind:value={letterMarkdown}
-            ></textarea>
-          </div>
-
-          <div class="{letterTab === 'preview' ? 'block' : 'hidden lg:block'} space-y-1.5">
-            <span class="hidden lg:block text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'previewTab')}</span>
-            <div
-              class="rounded-2xl border p-5 min-h-[16rem] lg:h-[calc(100%-1.5rem)] lg:max-h-[24rem] overflow-y-auto prose-letter prose-editorial"
-              style="border-color: var(--border); background-color: var(--surface-elevated); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);"
-              bind:this={letterPreviewEl}
-            ></div>
-          </div>
-        </div>
-      </div>
+      <MarkdownEditor
+        {locale}
+        id="lt-md"
+        placeholder={t(locale, 'letterPlaceholder')}
+        required
+        bind:value={letterMarkdown}
+      />
     </div>
 
     <div class="dialog-footer">
@@ -1326,3 +1329,46 @@
     </button>
   </div>
 </dialog>
+
+<!-- Guided Templates Gallery Dialog -->
+<dialog bind:this={templateDialog} {@attach modalDialog()} class="dialog-wide" aria-labelledby="tpl-dlg-title">
+  <div class="dialog-header">
+    <div>
+      <h1 id="tpl-dlg-title" class="text-lg sm:text-xl font-bold">{t(locale, 'templatesModalTitle')}</h1>
+      <p class="text-xs mt-0.5" style="color: var(--ink-muted)">{t(locale, 'templatesModalDesc')}</p>
+    </div>
+    <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'close')} onclick={() => closeDialog(templateDialog)}>
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <div class="dialog-body">
+    <div class="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+      {#each templatesList as tpl}
+        <button
+          type="button"
+          class="card-interactive text-left space-y-2.5 flex flex-col justify-between"
+          onclick={() => applyTemplate(tpl)}
+        >
+          <div class="space-y-2">
+            <span class="pill pill-accent text-[0.72rem]">{templateCategoryLabel(tpl.category)}</span>
+            <h2 class="text-base font-bold leading-snug">{tpl.title}</h2>
+            <p class="text-xs leading-relaxed" style="color: var(--ink-muted)">{tpl.summary}</p>
+          </div>
+        </button>
+      {/each}
+    </div>
+  </div>
+
+  <div class="dialog-footer">
+    <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(templateDialog)}>{t(locale, 'close')}</button>
+  </div>
+</dialog>
+
+<MediaRecorderModal
+  bind:this={recorderModal}
+  {locale}
+  onSave={async (blob, fileName, mimeType) => {
+    await uploadMediaBlob(blob, fileName, mimeType);
+  }}
+/>

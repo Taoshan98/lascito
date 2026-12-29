@@ -43,6 +43,9 @@
   let initialized = $state(false);
   let authenticated = $state(false);
   let totpRequired = $state(false);
+  let passkeysEnabled = $state(false);
+  let oidcEnabled = $state(false);
+  let oidcProviderName = $state('SSO');
   let owner = $state<OwnerInfo | null>(null);
 
   function navigate(next: string) {
@@ -69,6 +72,9 @@
         initialized: boolean;
         authenticated: boolean;
         totp_required?: boolean;
+        passkeys_enabled?: boolean;
+        oidc_enabled?: boolean;
+        oidc_provider_name?: string;
         csrf_token?: string;
         locale: Locale;
         owner?: OwnerInfo;
@@ -76,6 +82,9 @@
       initialized = st.initialized;
       authenticated = st.authenticated;
       totpRequired = Boolean(st.totp_required);
+      passkeysEnabled = Boolean(st.passkeys_enabled);
+      oidcEnabled = Boolean(st.oidc_enabled);
+      oidcProviderName = st.oidc_provider_name || 'SSO';
       owner = st.owner ?? null;
       if (st.csrf_token) setCsrfToken(st.csrf_token);
       if (st.initialized) {
@@ -157,7 +166,15 @@
 {:else if !initialized}
   <SetupView bind:locale onComplete={refreshStatus} />
 {:else if !authenticated}
-  <LoginView {locale} {totpRequired} onLocaleChange={changeLocale} onLogin={refreshStatus} />
+  <LoginView
+    {locale}
+    {totpRequired}
+    {passkeysEnabled}
+    {oidcEnabled}
+    {oidcProviderName}
+    onLocaleChange={changeLocale}
+    onLogin={refreshStatus}
+  />
 {:else}
   <div class="app-shell">
     <!-- Desktop sticky full-height sidebar -->

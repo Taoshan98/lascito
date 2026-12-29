@@ -9,6 +9,7 @@
     Cloud,
     Download,
     HardDrive,
+    KeyRound,
     Mail,
     MessageCircle,
     Pencil,
@@ -17,6 +18,7 @@
     Send,
     ShieldCheck,
     Trash2,
+    Unlink,
     User,
     UserCheck,
     X,
@@ -30,6 +32,13 @@
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { localeNativeName, SUPPORTED_LOCALES, t, tf, type DictKey, type Locale } from '../lib/i18n';
   import { formatAuditAction, formatAuditCategory, initials } from '../lib/labels';
+  import { toast } from '../lib/toast';
+  import {
+    detectPasskeyCapabilities,
+    parseCreationOptions,
+    serializeRegistrationCredential,
+    signalAllAcceptedCredentials,
+  } from '../lib/webauthn';
 
   interface OwnerInfo {
     username: string;
@@ -124,7 +133,44 @@
     guardian_pause_days: 30,
     guardian_max_pauses: 3,
     max_passive_ext_days: 60,
+    guardian_ping_enabled: false,
+    guardian_ping_interval_days: 180,
   });
+
+  interface PasskeyView {
+    id: string;
+    credential_id: string;
+    name: string;
+    aaguid: string;
+    created_at: number;
+    last_used_at: number | null;
+  }
+
+  let passkeysSupported = $state(false);
+  let passkeyRpId = $state('');
+  let passkeyUserId = $state('');
+  let passkeys = $state<PasskeyView[]>([]);
+  let newPasskeyName = $state('');
+  let passkeyDialog: HTMLDialogElement | undefined = $state();
+  let passkeyBusy = $state(false);
+  let passkeyError = $state('');
+
+  let oidcCfg = $state({
+    enabled: false,
+    provider_name: 'SSO',
+    issuer_url: '',
+    client_id: '',
+    client_secret: '',
+    has_client_secret: false,
+    scopes: 'openid email profile',
+    linked_subject: null as string | null,
+    linked_issuer: null as string | null,
+    allow_email_match: true,
+    redirect_uri: '',
+  });
+  let oidcBusy = $state(false);
+  let oidcError = $state('');
+  let oidcFeedback = $state('');
 
   let smtp = $state({
     enabled: false,
@@ -140,7 +186,16 @@
 
   let tg = $state({ enabled: false, bot_token: '', has_bot_token: false, owner_chat_id: '' });
   let channels = $state<ChannelView[]>([]);
-  let guardians = $state<{ id: string; name: string; email: string; telegram_chat_id?: string | null; locale: Locale; enabled: boolean }[]>([]);
+  let guardians = $state<{
+    id: string;
+    name: string;
+    email: string;
+    telegram_chat_id?: string | null;
+    locale: Locale;
+    enabled: boolean;
+    last_ping_sent_at?: number | null;
+    last_confirmed_at?: number | null;
+  }[]>([]);
   let healthLog = $state<{ id: number; ok: boolean; latency_ms: number | null; error_message: string | null; checked_at: number }[]>([]);
   let audit = $state<{ id: number; category: string; action: string; actor: string; created_at: number }[]>([]);
 
@@ -245,7 +300,7 @@
 
   async function loadAll() {
     try {
-      const [sw, s, tr, ch, s3r, g, hl, au] = await Promise.all([
+      const [sw, s, tr, ch, s3r, g, hl, au, pk, oi] = await Promise.all([
         apiFetch<{ config: typeof switchCfg }>('/switch'),
         apiFetch<Omit<typeof smtp, 'password'>>('/notifications/smtp'),
         apiFetch<Omit<typeof tg, 'bot_token'>>('/notifications/telegram'),
@@ -254,8 +309,14 @@
         apiFetch<{ guardians: typeof guardians }>('/guardians'),
         apiFetch<{ entries: typeof healthLog }>('/notifications/smtp/health-log'),
         apiFetch<{ entries: typeof audit }>('/audit?limit=40'),
+        apiFetch<{ rp_id: string; user_id: string; credentials: PasskeyView[] }>('/auth/passkeys'),
+        apiFetch<Omit<typeof oidcCfg, 'client_secret'>>('/auth/oidc/config'),
       ]);
-      switchCfg = sw.config;
+      switchCfg = {
+        ...sw.config,
+        guardian_ping_enabled: Boolean(sw.config.guardian_ping_enabled),
+        guardian_ping_interval_days: Number(sw.config.guardian_ping_interval_days || 180),
+      };
       smtp = { ...s, password: '' };
       tg = { ...tr, bot_token: '' };
       channels = ch.channels;
@@ -263,12 +324,197 @@
       guardians = g.guardians;
       healthLog = hl.entries;
       audit = au.entries;
+      passkeyRpId = pk.rp_id;
+      passkeyUserId = pk.user_id;
+      passkeys = pk.credentials;
+      oidcCfg = { ...oi, client_secret: '' };
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
   }
 
-  onMount(loadAll);
+  onMount(() => {
+    void loadAll();
+    void detectPasskeyCapabilities().then((caps) => {
+      passkeysSupported = caps.supported;
+    });
+  });
+
+  async function syncPasskeySignals() {
+    await signalAllAcceptedCredentials(
+      passkeyRpId,
+      passkeyUserId,
+      passkeys.map((p) => p.credential_id),
+    );
+  }
+
+  async function registerPasskey(e: SubmitEvent) {
+    e.preventDefault();
+    passkeyError = '';
+    passkeyBusy = true;
+    try {
+      const start = await apiFetch<{ challenge_id: string; publicKey: Record<string, unknown> }>(
+        '/auth/passkeys/register/start',
+        { method: 'POST' },
+      );
+      const cred = (await navigator.credentials.create({
+        publicKey: parseCreationOptions(start.publicKey),
+      })) as PublicKeyCredential | null;
+      if (!cred) {
+        passkeyError = t(locale, 'passkeyFailed');
+        return;
+      }
+      await apiFetch('/auth/passkeys/register/finish', {
+        method: 'POST',
+        body: JSON.stringify({
+          challenge_id: start.challenge_id,
+          name: newPasskeyName.trim() || 'Passkey',
+          credential: serializeRegistrationCredential(cred),
+        }),
+      });
+      await closeDialog(passkeyDialog);
+      newPasskeyName = '';
+      toast.success(t(locale, 'passkeyRegistered'));
+      await onAuthChange();
+      await loadAll();
+      await syncPasskeySignals();
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        passkeyError = err instanceof Error ? err.message : String(err);
+      }
+    } finally {
+      passkeyBusy = false;
+    }
+  }
+
+  async function renamePasskey(pk: PasskeyView) {
+    const next = window.prompt(t(locale, 'passkeyRenamePrompt'), pk.name)?.trim();
+    if (!next || next === pk.name) return;
+    try {
+      await apiFetch(`/auth/passkeys/${pk.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ name: next }),
+      });
+      toast.success(t(locale, 'passkeyRenamed'));
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function deletePasskey(id: string) {
+    try {
+      await apiFetch(`/auth/passkeys/${id}`, { method: 'DELETE' });
+      toast.success(t(locale, 'passkeyDeleted'));
+      await onAuthChange();
+      await loadAll();
+      await syncPasskeySignals();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function saveOidc(e: SubmitEvent) {
+    e.preventDefault();
+    oidcError = '';
+    oidcFeedback = '';
+    oidcBusy = true;
+    try {
+      await apiFetch('/auth/oidc/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: oidcCfg.enabled,
+          provider_name: oidcCfg.provider_name,
+          issuer_url: oidcCfg.issuer_url,
+          client_id: oidcCfg.client_id,
+          client_secret: oidcCfg.client_secret === '' ? undefined : oidcCfg.client_secret,
+          scopes: oidcCfg.scopes,
+          allow_email_match: oidcCfg.allow_email_match,
+        }),
+      });
+      oidcCfg.client_secret = '';
+      oidcFeedback = t(locale, 'oidcSaved');
+      await onAuthChange();
+      await loadAll();
+    } catch (err) {
+      oidcError = err instanceof Error ? err.message : String(err);
+    } finally {
+      oidcBusy = false;
+    }
+  }
+
+  async function testOidc() {
+    oidcError = '';
+    oidcFeedback = '';
+    oidcBusy = true;
+    try {
+      const r = await apiFetch<{ keys_count: number }>('/auth/oidc/test', {
+        method: 'POST',
+        body: JSON.stringify({ issuer_url: oidcCfg.issuer_url || undefined }),
+      });
+      oidcFeedback = tf(locale, 'oidcTestOk', { n: r.keys_count });
+    } catch (err) {
+      oidcError = err instanceof Error ? err.message : String(err);
+    } finally {
+      oidcBusy = false;
+    }
+  }
+
+  async function unlinkOidc() {
+    oidcError = '';
+    oidcFeedback = '';
+    oidcBusy = true;
+    try {
+      await apiFetch('/auth/oidc/unlink', { method: 'POST' });
+      oidcFeedback = t(locale, 'oidcUnlinked');
+      await loadAll();
+    } catch (err) {
+      oidcError = err instanceof Error ? err.message : String(err);
+    } finally {
+      oidcBusy = false;
+    }
+  }
+
+  async function saveGuardianPing(e: SubmitEvent) {
+    e.preventDefault();
+    feedback = '';
+    error = '';
+    busy = true;
+    try {
+      await apiFetch('/switch/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          check_in_interval_days: Number(switchCfg.check_in_interval_days),
+          reminder_count: Number(switchCfg.reminder_count),
+          reminder_interval_days: Number(switchCfg.reminder_interval_days),
+          grace_days: Number(switchCfg.grace_days),
+          guardian_wait_days: Number(switchCfg.guardian_wait_days),
+          guardian_pause_days: Number(switchCfg.guardian_pause_days) === 15 ? 15 : 30,
+          guardian_max_pauses: Number(switchCfg.guardian_max_pauses),
+          max_passive_ext_days: Number(switchCfg.max_passive_ext_days),
+          guardian_ping_enabled: switchCfg.guardian_ping_enabled,
+          guardian_ping_interval_days: Number(switchCfg.guardian_ping_interval_days),
+        }),
+      });
+      toast.success(t(locale, 'guardianPingSaved'));
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function pingGuardianNow(id: string) {
+    error = '';
+    try {
+      await apiFetch(`/guardians/${id}/ping`, { method: 'POST' });
+      toast.success(t(locale, 'guardianPingSent'));
+      await loadAll();
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+  }
 
   function selectTab(tab: TabId) {
     activeTab = tab;
@@ -1288,43 +1534,83 @@
         </button>
       </form>
 
-      <div class="card space-y-3 min-w-0">
-        {#if guardians.length === 0}
-          <div class="empty-state py-8">
-            <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'noGuardians')}</p>
+      <div class="space-y-6 min-w-0">
+        <form class="card space-y-4" onsubmit={saveGuardianPing}>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="space-y-1">
+              <h2 class="text-base font-bold">{t(locale, 'guardianPingTitle')}</h2>
+              <p class="text-xs leading-relaxed max-w-xl" style="color: var(--ink-muted)">{t(locale, 'guardianPingDesc')}</p>
+            </div>
+            <ToggleSwitch bind:checked={switchCfg.guardian_ping_enabled} label={t(locale, 'guardianPingEnable')} />
           </div>
-        {:else}
-          <div class="divide-y" style="border-color: var(--border)">
-            {#each guardians as g}
-              <div class="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
-                <div class="flex items-center gap-3 min-w-0">
-                  <span class="avatar w-10 h-10 text-sm" aria-hidden="true">{initials(g.name)}</span>
-                  <div class="min-w-0">
-                    <div class="font-semibold text-sm truncate">{g.name}</div>
-                    <div class="text-xs truncate" style="color: var(--ink-muted)">{g.email}</div>
+          <div class="flex flex-col sm:flex-row sm:items-end gap-3">
+            <div class="sm:w-56">
+              <label for="gp-int" class="field-label">{t(locale, 'guardianPingInterval')}</label>
+              <select id="gp-int" bind:value={switchCfg.guardian_ping_interval_days}>
+                <option value={90}>{t(locale, 'guardianInterval90')}</option>
+                <option value={180}>{t(locale, 'guardianInterval180')}</option>
+                <option value={365}>{t(locale, 'guardianInterval365')}</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={busy}>{t(locale, 'save')}</button>
+          </div>
+        </form>
+
+        <div class="card space-y-3 min-w-0">
+          {#if guardians.length === 0}
+            <div class="empty-state py-8">
+              <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'noGuardians')}</p>
+            </div>
+          {:else}
+            <div class="divide-y" style="border-color: var(--border)">
+              {#each guardians as g}
+                <div class="py-3.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="avatar w-10 h-10 text-sm" aria-hidden="true">{initials(g.name)}</span>
+                    <div class="min-w-0 space-y-0.5">
+                      <div class="font-semibold text-sm truncate">{g.name}</div>
+                      <div class="text-xs truncate" style="color: var(--ink-muted)">{g.email}</div>
+                      <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {#if g.last_confirmed_at && (!g.last_ping_sent_at || g.last_confirmed_at >= g.last_ping_sent_at)}
+                          <span class="pill pill-safe py-0 px-2 text-[0.7rem]">
+                            {tf(locale, 'guardianStatusConfirmed', { date: formatTimestamp(g.last_confirmed_at, locale) })}
+                          </span>
+                        {:else if g.last_ping_sent_at}
+                          <span class="pill pill-warn py-0 px-2 text-[0.7rem]">
+                            {tf(locale, 'guardianStatusPending', { date: formatTimestamp(g.last_ping_sent_at, locale) })}
+                          </span>
+                        {:else}
+                          <span class="pill pill-neutral py-0 px-2 text-[0.7rem]">{t(locale, 'guardianStatusNever')}</span>
+                        {/if}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    {#if g.telegram_chat_id}
+                      <span class="pill pill-accent">
+                        <MessageCircle size={12} strokeWidth={2} aria-hidden="true" />
+                        <span>Telegram</span>
+                      </span>
+                    {/if}
+                    <span class="pill pill-neutral">{g.locale.toUpperCase()}</span>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick={() => pingGuardianNow(g.id)}>
+                      <Send size={14} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{t(locale, 'guardianPingNow')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-danger-soft btn-icon"
+                      aria-label={t(locale, 'delete')}
+                      onclick={() => delGuardian(g.id)}
+                    >
+                      <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
-                  {#if g.telegram_chat_id}
-                    <span class="pill pill-accent">
-                      <MessageCircle size={12} strokeWidth={2} aria-hidden="true" />
-                      <span>Telegram</span>
-                    </span>
-                  {/if}
-                  <span class="pill pill-neutral">{g.locale.toUpperCase()}</span>
-                  <button
-                    type="button"
-                    class="btn btn-danger-soft btn-icon"
-                    aria-label={t(locale, 'delete')}
-                    onclick={() => delGuardian(g.id)}
-                  >
-                    <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
     </div>
   {/if}
@@ -1482,6 +1768,133 @@
           <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
             {t(locale, 'changePasswordTitle')}
           </button>
+        </div>
+      </form>
+
+      <!-- Passkeys / WebAuthn Card -->
+      <section class="card space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1 max-w-lg">
+            <div class="flex items-center gap-2">
+              <KeyRound size={18} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+              <h2 class="text-lg font-bold">{t(locale, 'passkeysTitle')}</h2>
+            </div>
+            <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'passkeysDesc')}</p>
+          </div>
+          {#if passkeysSupported}
+            <button
+              type="button"
+              class="btn btn-primary btn-sm w-full sm:w-auto"
+              onclick={() => { passkeyError = ''; newPasskeyName = ''; passkeyDialog?.showModal(); }}
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden="true" />
+              <span>{t(locale, 'passkeyAddBtn')}</span>
+            </button>
+          {/if}
+        </div>
+
+        {#if !passkeysSupported}
+          <p class="text-xs" style="color: var(--ink-muted)">{t(locale, 'passkeyNotSupported')}</p>
+        {:else if passkeys.length === 0}
+          <p class="text-sm py-2" style="color: var(--ink-muted)">{t(locale, 'passkeysEmpty')}</p>
+        {:else}
+          <div class="divide-y" style="border-color: var(--border)">
+            {#each passkeys as pk}
+              <div class="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                <div class="min-w-0 space-y-0.5">
+                  <div class="text-sm font-semibold truncate">{pk.name}</div>
+                  <div class="text-xs tabular-nums" style="color: var(--ink-muted)">
+                    {t(locale, 'passkeyCreatedLabel')}: {formatTimestamp(pk.created_at, locale)} ·
+                    {t(locale, 'passkeyLastUsedLabel')}: {pk.last_used_at ? formatTimestamp(pk.last_used_at, locale) : t(locale, 'passkeyNeverUsed')}
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'edit')} onclick={() => renamePasskey(pk)}>
+                    <Pencil size={15} strokeWidth={1.9} aria-hidden="true" />
+                  </button>
+                  <button type="button" class="btn btn-danger-soft btn-icon" aria-label={t(locale, 'delete')} onclick={() => deletePasskey(pk.id)}>
+                    <Trash2 size={15} strokeWidth={1.9} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+
+      <!-- OIDC / SSO Card -->
+      <form class="card space-y-4" onsubmit={saveOidc}>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2">
+              <ShieldCheck size={18} strokeWidth={1.9} style="color: var(--accent)" aria-hidden="true" />
+              <h2 class="text-lg font-bold">{t(locale, 'oidcTitle')}</h2>
+            </div>
+            <p class="text-xs leading-relaxed max-w-lg" style="color: var(--ink-muted)">{t(locale, 'oidcDesc')}</p>
+          </div>
+          <ToggleSwitch bind:checked={oidcCfg.enabled} label={t(locale, 'active')} />
+        </div>
+
+        {#if oidcError}
+          <AlertBanner kind="error" message={oidcError} {locale} onDismiss={() => (oidcError = '')} />
+        {/if}
+        {#if oidcFeedback}
+          <AlertBanner kind="success" message={oidcFeedback} {locale} onDismiss={() => (oidcFeedback = '')} />
+        {/if}
+
+        <div class="card-muted space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'oidcRedirectUri')}</span>
+            <CopyButton text={oidcCfg.redirect_uri} {locale} />
+          </div>
+          <div class="font-mono text-xs break-all select-all">{oidcCfg.redirect_uri}</div>
+        </div>
+
+        <div class="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <label for="oidc-prov" class="field-label">{t(locale, 'oidcProviderName')}</label>
+            <input id="oidc-prov" type="text" bind:value={oidcCfg.provider_name} placeholder="Pocket ID" />
+          </div>
+          <div>
+            <label for="oidc-scopes" class="field-label">{t(locale, 'oidcScopes')}</label>
+            <input id="oidc-scopes" type="text" bind:value={oidcCfg.scopes} placeholder="openid email profile" />
+          </div>
+          <div class="sm:col-span-2">
+            <label for="oidc-iss" class="field-label">{t(locale, 'oidcIssuerUrl')}</label>
+            <input id="oidc-iss" type="url" autocorrect="off" autocapitalize="none" bind:value={oidcCfg.issuer_url} placeholder="https://auth.example.com" />
+          </div>
+          <div>
+            <label for="oidc-cid" class="field-label">{t(locale, 'oidcClientId')}</label>
+            <input id="oidc-cid" type="text" autocorrect="off" autocapitalize="none" bind:value={oidcCfg.client_id} />
+          </div>
+          <div>
+            <label for="oidc-csec" class="field-label">
+              {t(locale, 'oidcClientSecret')} {oidcCfg.has_client_secret ? `(${t(locale, 'smtpSavedPw')})` : ''}
+            </label>
+            <PasswordInput id="oidc-csec" placeholder={oidcCfg.has_client_secret ? '••••••••' : ''} {locale} bind:value={oidcCfg.client_secret} />
+          </div>
+        </div>
+
+        <ToggleSwitch bind:checked={oidcCfg.allow_email_match} label={t(locale, 'oidcAllowEmailMatch')} />
+
+        <div class="card-muted flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div>
+            <span style="color: var(--ink-muted)">{t(locale, 'oidcLinkedLabel')}: </span>
+            <strong>{oidcCfg.linked_subject ?? t(locale, 'oidcNotLinked')}</strong>
+          </div>
+          {#if oidcCfg.linked_subject}
+            <button type="button" class="btn btn-danger-soft btn-sm" disabled={oidcBusy} onclick={unlinkOidc}>
+              <Unlink size={14} strokeWidth={1.9} aria-hidden="true" />
+              <span>{t(locale, 'oidcUnlinkBtn')}</span>
+            </button>
+          {/if}
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 justify-end">
+          <button type="button" class="btn btn-secondary w-full sm:w-auto" disabled={oidcBusy} onclick={testOidc}>
+            {t(locale, 'oidcTestDiscovery')}
+          </button>
+          <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={oidcBusy}>{t(locale, 'save')}</button>
         </div>
       </form>
     </div>
@@ -1968,6 +2381,36 @@
     <div class="dialog-footer">
       <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(disableDialog)}>{t(locale, 'cancel')}</button>
       <button type="submit" class="btn btn-danger w-full sm:w-auto">{t(locale, 'disable2fa')}</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Register Passkey Dialog -->
+<dialog bind:this={passkeyDialog} {@attach modalDialog()} class="dialog-compact" aria-labelledby="pk-dlg-title">
+  <div class="dialog-header">
+    <h1 id="pk-dlg-title" class="text-lg sm:text-xl font-bold">{t(locale, 'passkeyAddBtn')}</h1>
+    <button type="button" class="btn btn-ghost btn-icon" aria-label={t(locale, 'close')} onclick={() => closeDialog(passkeyDialog)}>
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <form class="dialog-form" onsubmit={registerPasskey}>
+    <div class="dialog-body space-y-4">
+      <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'passkeysDesc')}</p>
+      {#if passkeyError}
+        <AlertBanner kind="error" message={passkeyError} {locale} onDismiss={() => (passkeyError = '')} />
+      {/if}
+      <div>
+        <label for="pk-name" class="field-label">{t(locale, 'passkeyNameLabel')}</label>
+        <input id="pk-name" type="text" maxlength="64" required placeholder={t(locale, 'passkeyNamePlaceholder')} bind:value={newPasskeyName} />
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(passkeyDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={passkeyBusy}>
+        <KeyRound size={16} strokeWidth={1.9} aria-hidden="true" />
+        <span>{passkeyBusy ? t(locale, 'loading') : t(locale, 'passkeyAddBtn')}</span>
+      </button>
     </div>
   </form>
 </dialog>

@@ -168,6 +168,18 @@ const AUDIT_ACTION_KEYS: Record<string, DictKey> = {
   emergency_kit_exported: 'actKitExported',
   started: 'actStarted',
   paused_by_guardian: 'actGuardianPaused',
+  snoozed: 'actSnoozed',
+  snooze_cancelled: 'actSnoozeCancelled',
+  confirm_ping_sent: 'actConfirmPingSent',
+  contact_confirmed: 'actContactConfirmed',
+  passkey_registered: 'actPasskeyRegistered',
+  passkey_deleted: 'actPasskeyDeleted',
+  passkey_login_success: 'actPasskeyLogin',
+  oidc_config_updated: 'actOidcUpdated',
+  oidc_unlinked: 'actOidcUnlinked',
+  oidc_login_success: 'actOidcLogin',
+  oidc_denied: 'actOidcDenied',
+  oidc_invalid_token: 'actOidcInvalidToken',
 };
 
 export function formatAuditAction(action: string, locale: Locale): string {

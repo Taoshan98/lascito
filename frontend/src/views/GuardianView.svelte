@@ -9,11 +9,13 @@
   let { token }: { token: string } = $props();
 
   interface GuardianInfo {
+    mode?: 'confirm' | 'pause';
     simulation: boolean;
     owner_name: string;
     guardian_name: string;
     locale: Locale;
-    switch_state: string;
+    switch_state?: string;
+    already_confirmed?: boolean;
     can_pause: boolean;
     pauses_remaining: number;
   }
@@ -48,6 +50,19 @@
         body: JSON.stringify({ days }),
       });
       done = tf(activeLocale, 'guardianPausedDone', { days });
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmContact() {
+    error = '';
+    busy = true;
+    try {
+      await apiFetch(`/guardian/${token}/confirm`, { method: 'POST' });
+      done = t(activeLocale, 'guardianConfirmedDone');
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -91,6 +106,25 @@
       </div>
     {:else if !info}
       <p class="text-sm" style="color: var(--ink-muted)">{t(activeLocale, 'loading')}</p>
+    {:else if info.mode === 'confirm'}
+      <div class="space-y-2">
+        <h1 class="text-2xl font-bold">{t(activeLocale, 'guardianConfirmTitle')}</h1>
+        <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">
+          {tf(activeLocale, 'guardianConfirmBody', { owner: info.owner_name })}
+        </p>
+      </div>
+
+      {#if info.already_confirmed}
+        <div class="card-muted flex items-center justify-center gap-2 text-sm font-medium" style="color: var(--safe)">
+          <CircleCheck size={18} strokeWidth={2.2} aria-hidden="true" />
+          <span>{t(activeLocale, 'guardianAlreadyConfirmed')}</span>
+        </div>
+      {:else}
+        <button type="button" class="btn btn-safe w-full" disabled={busy} onclick={confirmContact}>
+          <CircleCheck size={18} strokeWidth={2} aria-hidden="true" />
+          <span>{t(activeLocale, 'guardianConfirmBtn')}</span>
+        </button>
+      {/if}
     {:else}
       {#if info.simulation}
         <span class="pill pill-warn mx-auto">{t(activeLocale, 'portalSimNotice')}</span>

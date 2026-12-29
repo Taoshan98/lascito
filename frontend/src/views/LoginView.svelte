@@ -1,24 +1,154 @@
 <script lang="ts">
-  import { tick } from 'svelte';
-  import { ArrowLeft } from '@lucide/svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import { ArrowLeft, KeyRound, ShieldCheck } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import LascitoLogo from '../components/LascitoLogo.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import ThemeSwitcher from '../components/ThemeSwitcher.svelte';
-  import { apiFetch, setCsrfToken } from '../lib/api';
-  import { SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
+  import { ApiError, apiFetch, setCsrfToken } from '../lib/api';
+  import { SUPPORTED_LOCALES, t, tf, type Locale } from '../lib/i18n';
+  import {
+    detectPasskeyCapabilities,
+    parseRequestOptions,
+    serializeAuthenticationCredential,
+    signalUnknownCredential,
+  } from '../lib/webauthn';
 
   let {
     locale,
     totpRequired = false,
+    passkeysEnabled = false,
+    oidcEnabled = false,
+    oidcProviderName = 'SSO',
     onLocaleChange,
     onLogin,
   }: {
     locale: Locale;
     totpRequired?: boolean;
+    passkeysEnabled?: boolean;
+    oidcEnabled?: boolean;
+    oidcProviderName?: string;
     onLocaleChange: (next: Locale) => void;
     onLogin: () => void;
   } = $props();
+
+  let webauthnSupported = $state(false);
+  let conditionalAbort: AbortController | null = null;
+
+  function oidcErrorMessage(code: string): string {
+    switch (code) {
+      case 'disabled':
+        return t(locale, 'oidcErrorDisabled');
+      case 'discovery_failed':
+        return t(locale, 'oidcErrorDiscovery');
+      case 'expired_state':
+      case 'invalid_state':
+      case 'missing_state':
+        return t(locale, 'oidcErrorState');
+      case 'invalid_token':
+      case 'missing_id_token':
+        return t(locale, 'oidcErrorToken');
+      case 'unauthorized':
+        return t(locale, 'oidcErrorUnauthorized');
+      default:
+        return t(locale, 'oidcErrorGeneric');
+    }
+  }
+
+  function stopConditionalUi() {
+    conditionalAbort?.abort();
+    conditionalAbort = null;
+  }
+
+  async function finishPasskeyAssertion(
+    challengeId: string,
+    rpId: string,
+    cred: PublicKeyCredential,
+  ) {
+    const serialized = serializeAuthenticationCredential(cred);
+    try {
+      const res = await apiFetch<{ csrf_token?: string }>('/auth/passkeys/login/finish', {
+        method: 'POST',
+        body: JSON.stringify({ challenge_id: challengeId, credential: serialized }),
+      });
+      if (res.csrf_token) setCsrfToken(res.csrf_token);
+      onLogin();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        void signalUnknownCredential(rpId, cred.id);
+      }
+      throw err;
+    }
+  }
+
+  async function loginWithPasskey() {
+    stopConditionalUi();
+    error = '';
+    busy = true;
+    try {
+      const start = await apiFetch<{
+        challenge_id: string;
+        publicKey: Record<string, unknown>;
+      }>('/auth/passkeys/login/start', { method: 'POST' });
+      const rpId = String(start.publicKey.rpId ?? window.location.hostname);
+      const cred = (await navigator.credentials.get({
+        publicKey: parseRequestOptions(start.publicKey),
+      })) as PublicKeyCredential | null;
+      if (!cred) {
+        error = t(locale, 'passkeyFailed');
+        return;
+      }
+      await finishPasskeyAssertion(start.challenge_id, rpId, cred);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      error = err instanceof Error ? err.message : t(locale, 'passkeyFailed');
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const oidcErr = params.get('oidc_error');
+      if (oidcErr) {
+        error = oidcErrorMessage(oidcErr);
+        params.delete('oidc_error');
+        const nextSearch = params.toString();
+        window.history.replaceState({}, '', window.location.pathname + (nextSearch ? `?${nextSearch}` : ''));
+      }
+    }
+
+    void (async () => {
+      const caps = await detectPasskeyCapabilities();
+      webauthnSupported = caps.supported;
+      if (passkeysEnabled && caps.supported && caps.conditionalMediation && step === 1) {
+        conditionalAbort = new AbortController();
+        try {
+          const start = await apiFetch<{
+            challenge_id: string;
+            publicKey: Record<string, unknown>;
+          }>('/auth/passkeys/login/start', { method: 'POST' });
+          const rpId = String(start.publicKey.rpId ?? window.location.hostname);
+          const cred = (await navigator.credentials.get({
+            publicKey: parseRequestOptions(start.publicKey),
+            mediation: 'conditional',
+            signal: conditionalAbort.signal,
+          })) as PublicKeyCredential | null;
+          if (cred) {
+            busy = true;
+            await finishPasskeyAssertion(start.challenge_id, rpId, cred);
+          }
+        } catch {
+          // Conditional UI silently aborts on cancellation or fallback to password
+        } finally {
+          busy = false;
+        }
+      }
+    })();
+  });
+
+  onDestroy(stopConditionalUi);
 
   let username = $state('');
   let password = $state('');
@@ -199,6 +329,31 @@
             </p>
           {/if}
         </form>
+
+        {#if (passkeysEnabled && webauthnSupported) || oidcEnabled}
+          <div class="space-y-3 pt-1">
+            <div class="flex items-center gap-3 text-xs" style="color: var(--ink-muted)">
+              <span class="h-px flex-1" style="background-color: var(--border)"></span>
+              <span>{t(locale, 'authOrDivider')}</span>
+              <span class="h-px flex-1" style="background-color: var(--border)"></span>
+            </div>
+
+            <div class="grid gap-2.5">
+              {#if passkeysEnabled && webauthnSupported}
+                <button type="button" class="btn btn-secondary w-full" disabled={busy} onclick={loginWithPasskey}>
+                  <KeyRound size={17} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{t(locale, 'signInWithPasskey')}</span>
+                </button>
+              {/if}
+              {#if oidcEnabled}
+                <a href="/api/v1/auth/oidc/start" class="btn btn-secondary w-full">
+                  <ShieldCheck size={17} strokeWidth={1.9} aria-hidden="true" />
+                  <span>{tf(locale, 'signInWithProvider', { provider: oidcProviderName })}</span>
+                </a>
+              {/if}
+            </div>
+          </div>
+        {/if}
       {:else}
         <form class="space-y-4" onsubmit={submitStep2}>
           <div>

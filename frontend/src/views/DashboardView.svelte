@@ -9,6 +9,7 @@
     Mail,
     MessageCircle,
     Pause,
+    Plane,
     Play,
     ShieldCheck,
     TriangleAlert,
@@ -20,7 +21,7 @@
   import Skeleton from '../components/Skeleton.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
   import { closeDialog, modalDialog } from '../lib/dialog';
-  import { t, type Locale } from '../lib/i18n';
+  import { t, tf, type Locale } from '../lib/i18n';
   import { formatCountdown, formatSwitchState, type BadgeTone } from '../lib/labels';
   import { toast } from '../lib/toast';
 
@@ -45,6 +46,8 @@
       reminder_sent_count: number;
       guardian_pause_count: number;
       locked_at: number | null;
+      snoozed_until?: number | null;
+      snooze_reason?: string | null;
     };
     summary: {
       recipients: number;
@@ -65,6 +68,52 @@
   let recoveryCode = $state('');
   let totpCode = $state('');
   let unlockError = $state('');
+  let vacationDialog: HTMLDialogElement | undefined = $state();
+  let vacationDays = $state(15);
+  let vacationReason = $state('');
+  let vacationError = $state('');
+
+  let isSnoozed = $derived(
+    Boolean(
+      data &&
+        data.state.state === 'ARMED' &&
+        data.state.snoozed_until &&
+        data.state.snoozed_until > data.server_time_utc,
+    ),
+  );
+
+  function openVacationModal() {
+    vacationDays = 15;
+    vacationReason = '';
+    vacationError = '';
+    vacationDialog?.showModal();
+  }
+
+  async function submitVacation(e: SubmitEvent) {
+    e.preventDefault();
+    vacationError = '';
+    busy = true;
+    try {
+      await apiFetch('/switch/snooze', {
+        method: 'POST',
+        body: JSON.stringify({
+          days: Number(vacationDays),
+          reason: vacationReason.trim() || undefined,
+        }),
+      });
+      await closeDialog(vacationDialog);
+      toast.success(t(locale, 'vacationStarted'));
+      await load();
+    } catch (err) {
+      vacationError = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function endVacation() {
+    await action('/switch/snooze/cancel', t(locale, 'vacationCancelled'));
+  }
 
   async function load() {
     try {
@@ -202,6 +251,27 @@
       </div>
     {/if}
 
+    {#if isSnoozed && data.state.snoozed_until}
+      <div
+        class="card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+        style="background-color: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 28%, transparent)"
+      >
+        <div class="flex items-start gap-3 min-w-0">
+          <Plane size={20} strokeWidth={1.9} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
+          <div class="space-y-0.5 min-w-0">
+            <p class="text-sm font-semibold" style="color: var(--accent)">{t(locale, 'vacationBannerTitle')}</p>
+            <p class="text-xs leading-relaxed" style="color: var(--ink-muted)">
+              {tf(locale, 'vacationBannerUntil', { date: formatTimestamp(data.state.snoozed_until, locale) })}
+              {#if data.state.snooze_reason} — <strong>{data.state.snooze_reason}</strong>{/if}
+            </p>
+          </div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={busy} onclick={endVacation}>
+          {t(locale, 'vacationEndBtn')}
+        </button>
+      </div>
+    {/if}
+
     <div class="grid gap-6 {showChecklist ? 'xl:grid-cols-[minmax(0,1.45fr)_minmax(21rem,0.95fr)] items-start' : ''}">
       <div class="space-y-6 min-w-0">
         <!-- Hero Status Card -->
@@ -282,6 +352,17 @@
                     <CircleCheck size={18} strokeWidth={1.9} aria-hidden="true" />
                     <span>{t(locale, 'checkinNow')}</span>
                   </button>
+                  {#if data.state.state === 'ARMED' || data.state.state.startsWith('REMINDER')}
+                    <button
+                      type="button"
+                      class="btn btn-secondary w-full sm:w-auto"
+                      disabled={busy}
+                      onclick={openVacationModal}
+                    >
+                      <Plane size={16} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{t(locale, 'vacationBtn')}</span>
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     class="btn btn-secondary w-full sm:w-auto"
@@ -469,6 +550,55 @@
     <div class="dialog-footer">
       <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(unlockDialog)}>{t(locale, 'cancel')}</button>
       <button type="submit" class="btn btn-danger w-full sm:w-auto" disabled={busy}>{t(locale, 'unlockBtn')}</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Vacation Mode Dialog -->
+<dialog bind:this={vacationDialog} {@attach modalDialog()} class="dialog-compact" aria-labelledby="vac-title">
+  <div class="dialog-header">
+    <h1 id="vac-title" class="text-lg sm:text-xl font-bold">{t(locale, 'vacationTitle')}</h1>
+    <button
+      type="button"
+      class="btn btn-ghost btn-icon"
+      aria-label={t(locale, 'close')}
+      onclick={() => closeDialog(vacationDialog)}
+    >
+      <X size={18} strokeWidth={2} aria-hidden="true" />
+    </button>
+  </div>
+
+  <form class="dialog-form" onsubmit={submitVacation}>
+    <div class="dialog-body space-y-4">
+      <p class="text-sm leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'vacationDesc')}</p>
+      {#if vacationError}
+        <AlertBanner kind="error" message={vacationError} {locale} onDismiss={() => (vacationError = '')} />
+      {/if}
+
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn btn-secondary btn-sm" onclick={() => (vacationDays = 7)}>{t(locale, 'vacationPreset7')}</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick={() => (vacationDays = 15)}>{t(locale, 'vacationPreset15')}</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick={() => (vacationDays = 30)}>{t(locale, 'vacationPreset30')}</button>
+      </div>
+
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label for="vac-days" class="field-label">{t(locale, 'vacationDaysLabel')}</label>
+          <input id="vac-days" type="number" min="1" max="60" required bind:value={vacationDays} />
+        </div>
+        <div>
+          <label for="vac-reason" class="field-label">{t(locale, 'vacationReasonLabel')}</label>
+          <input id="vac-reason" type="text" maxlength="120" placeholder={t(locale, 'vacationReasonPlaceholder')} bind:value={vacationReason} />
+        </div>
+      </div>
+    </div>
+
+    <div class="dialog-footer">
+      <button type="button" class="btn btn-secondary w-full sm:w-auto" onclick={() => closeDialog(vacationDialog)}>{t(locale, 'cancel')}</button>
+      <button type="submit" class="btn btn-primary w-full sm:w-auto" disabled={busy}>
+        <Plane size={16} strokeWidth={1.9} aria-hidden="true" />
+        <span>{t(locale, 'vacationStartBtn')}</span>
+      </button>
     </div>
   </form>
 </dialog>
