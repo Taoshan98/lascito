@@ -1,8 +1,20 @@
-# Lascito
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+    <img src="assets/logo-light.svg" alt="Lascito logo" width="72" height="72" />
+  </picture>
 
-[![CI](https://github.com/Taoshan98/lascito/actions/workflows/ci.yml/badge.svg)](https://github.com/Taoshan98/lascito/actions/workflows/ci.yml)
-[![Release](https://github.com/Taoshan98/lascito/actions/workflows/release.yml/badge.svg)](https://github.com/Taoshan98/lascito/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-586534.svg)](LICENSE)
+  <h1>Lascito</h1>
+
+  <p>
+    <a href="https://github.com/Taoshan98/lascito/actions/workflows/ci.yml"><img src="https://github.com/Taoshan98/lascito/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/Taoshan98/lascito/releases"><img src="https://github.com/Taoshan98/lascito/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-586534.svg" alt="License: MIT" /></a>
+  </p>
+
+  <p>Self-hosted Digital Legacy Vault and Dead Man's Switch in a single Rust binary.</p>
+</div>
 
 Self-hosted Digital Legacy Vault and Dead Man's Switch built as a single static Rust binary (`Axum 0.8`, `SQLite` WAL, `rust-embed`) with an embedded Svelte 5 + Tailwind CSS v4 interface.
 
