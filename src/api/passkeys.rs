@@ -133,6 +133,19 @@ pub async fn register_start(
     })))
 }
 
+fn extract_transports(primary: Option<&Value>, fallback: Option<&Value>) -> Vec<String> {
+    primary
+        .or(fallback)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(16)
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn extract_reg_response(body: &Value) -> AppResult<RegistrationResponse> {
     if let Some(cred) = body.get("credential") {
         let id = cred
@@ -150,11 +163,7 @@ fn extract_reg_response(body: &Value) -> AppResult<RegistrationResponse> {
             .get("clientDataJSON")
             .and_then(|v| v.as_str())
             .ok_or_else(|| AppError::bad_request("missing clientDataJSON"))?;
-        let transports: Vec<String> = resp
-            .get("transports")
-            .or_else(|| cred.get("transports"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
+        let transports = extract_transports(resp.get("transports"), cred.get("transports"));
         return Ok(RegistrationResponse {
             id: id.to_string(),
             transports,
@@ -162,8 +171,27 @@ fn extract_reg_response(body: &Value) -> AppResult<RegistrationResponse> {
             client_data_json: client_data_json.to_string(),
         });
     }
-    serde_json::from_value::<RegistrationResponse>(body.clone())
-        .map_err(|e| AppError::bad_request(format!("invalid registration payload: {e}")))
+    let id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing id"))?;
+    let attestation_object = body
+        .get("attestation_object")
+        .or_else(|| body.get("attestationObject"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing attestation_object"))?;
+    let client_data_json = body
+        .get("client_data_json")
+        .or_else(|| body.get("clientDataJSON"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing client_data_json"))?;
+    let transports = extract_transports(body.get("transports"), None);
+    Ok(RegistrationResponse {
+        id: id.to_string(),
+        transports,
+        attestation_object: attestation_object.to_string(),
+        client_data_json: client_data_json.to_string(),
+    })
 }
 
 fn extract_auth_response(body: &Value) -> AppResult<AuthenticationResponse> {
@@ -199,8 +227,36 @@ fn extract_auth_response(body: &Value) -> AppResult<AuthenticationResponse> {
             user_handle,
         });
     }
-    serde_json::from_value::<AuthenticationResponse>(body.clone())
-        .map_err(|e| AppError::bad_request(format!("invalid authentication payload: {e}")))
+    let id = body
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing id"))?;
+    let authenticator_data = body
+        .get("authenticator_data")
+        .or_else(|| body.get("authenticatorData"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing authenticator_data"))?;
+    let signature = body
+        .get("signature")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing signature"))?;
+    let client_data_json = body
+        .get("client_data_json")
+        .or_else(|| body.get("clientDataJSON"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("missing client_data_json"))?;
+    let user_handle = body
+        .get("user_handle")
+        .or_else(|| body.get("userHandle"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Ok(AuthenticationResponse {
+        id: id.to_string(),
+        authenticator_data: authenticator_data.to_string(),
+        signature: signature.to_string(),
+        client_data_json: client_data_json.to_string(),
+        user_handle,
+    })
 }
 
 pub async fn register_finish(

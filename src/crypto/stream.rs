@@ -70,8 +70,9 @@ pub fn parse_header(bytes: &[u8]) -> Result<BlobHeader> {
     if version != VERSION {
         bail!("unsupported LSCT version: {}", version);
     }
-    let mut nonce_prefix = [0u8; 16];
-    nonce_prefix.copy_from_slice(&bytes[5..21]);
+    let nonce_prefix: [u8; 16] = bytes[5..21]
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid LSCT nonce prefix"))?;
     let chunk_size = u32::from_le_bytes(bytes[21..25].try_into().unwrap());
     if chunk_size == 0 || chunk_size > 16 * 1024 * 1024 {
         bail!("invalid LSCT chunk_size: {}", chunk_size);

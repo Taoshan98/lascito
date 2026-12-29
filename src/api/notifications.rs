@@ -24,7 +24,12 @@ use crate::notify::{
 };
 use crate::state_machine::append_audit;
 
+const MAX_OPTIONAL_JSON_BYTES: usize = 64 * 1024;
+
 fn parse_optional_json<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> AppResult<Option<T>> {
+    if bytes.len() > MAX_OPTIONAL_JSON_BYTES {
+        return Err(AppError::bad_request("JSON body too large"));
+    }
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(None);
     }

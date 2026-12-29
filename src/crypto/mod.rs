@@ -49,9 +49,8 @@ impl std::fmt::Debug for SecretKey {
 }
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut buf = [0u8; N];
-    rand::rng().fill_bytes(&mut buf);
-    buf
+    let mut rng = rand::rng();
+    std::array::from_fn(|_| rng.next_u32() as u8)
 }
 
 /// Generates a 256-bit URL-safe random token string (43 chars base64url no-pad).
@@ -205,8 +204,9 @@ pub fn decrypt_item_field(
     if salt_vec.len() != 16 {
         bail!("invalid salt length");
     }
-    let mut salt = [0u8; 16];
-    salt.copy_from_slice(&salt_vec);
+    let salt: [u8; 16] = salt_vec
+        .try_into()
+        .map_err(|_| anyhow!("invalid salt length"))?;
     let item_key = derive_item_key(recipient_dek, &salt, recipient_id, item_id)?;
     let aad = build_item_aad(recipient_id, item_id, 0, true);
     decrypt_with_key(&item_key, &aad, &env)
@@ -232,8 +232,9 @@ pub fn decrypt_db_field(
     if salt_vec.len() != 16 {
         bail!("invalid salt length");
     }
-    let mut salt = [0u8; 16];
-    salt.copy_from_slice(&salt_vec);
+    let salt: [u8; 16] = salt_vec
+        .try_into()
+        .map_err(|_| anyhow!("invalid salt length"))?;
     let info = format!("lascito:v1:db:{}", context);
     let derived = hkdf_derive(master_key.as_bytes(), &salt, info.as_bytes())?;
     decrypt_with_key(&derived, context.as_bytes(), &env)

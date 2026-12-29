@@ -75,8 +75,8 @@ pub struct CreateRecipientReq {
     pub soft_pin: Option<String>,
     /// Optional reminder hint for Tier 2 (`split_channel`).
     pub part_b_hint: Option<String>,
-    /// Required for Tier 3 client-side E2EE (`e2ee_passphrase`).
-    pub key_envelope: Option<Value>,
+    /// Required for Tier 3 client-side E2EE (`e2ee_passphrase`) and Tier 4 (`shamir_threshold`).
+    pub key_envelope: Option<KeyEnvelope>,
 }
 
 pub async fn create(
@@ -164,11 +164,9 @@ pub async fn create(
             serde_json::to_string(&env).map_err(|e| AppError::internal(anyhow::Error::new(e)))?
         }
         SecurityTier::E2eePassphrase => {
-            let env_val = req.key_envelope.ok_or_else(|| {
+            let parsed = req.key_envelope.ok_or_else(|| {
                 AppError::bad_request("client-generated key_envelope required for e2ee_passphrase")
             })?;
-            let parsed: KeyEnvelope = serde_json::from_value(env_val)
-                .map_err(|e| AppError::bad_request(format!("invalid key_envelope: {}", e)))?;
             if !matches!(parsed, KeyEnvelope::E2eePassphrase { .. }) {
                 return Err(AppError::bad_request("expected e2ee_passphrase envelope"));
             }
@@ -194,11 +192,9 @@ pub async fn create(
                 .map_err(|e| AppError::internal(anyhow::Error::new(e)))?
         }
         SecurityTier::ShamirThreshold => {
-            let env_val = req.key_envelope.ok_or_else(|| {
+            let parsed = req.key_envelope.ok_or_else(|| {
                 AppError::bad_request("client-generated key_envelope required for shamir_threshold")
             })?;
-            let parsed: KeyEnvelope = serde_json::from_value(env_val)
-                .map_err(|e| AppError::bad_request(format!("invalid key_envelope: {}", e)))?;
             match &parsed {
                 KeyEnvelope::ShamirThreshold {
                     v,
@@ -450,7 +446,7 @@ pub struct UpdateRecipientReq {
     pub soft_pin: Option<String>,
     /// Transiently required only if updating `intro_message` on a Tier 2 recipient.
     pub split_part_b: Option<String>,
-    pub key_envelope: Option<Value>,
+    pub key_envelope: Option<KeyEnvelope>,
 }
 
 pub async fn update(
@@ -496,9 +492,7 @@ pub async fn update(
     }
 
     let mut env_json: String = row.get("key_envelope_json");
-    if let Some(new_env_val) = req.key_envelope {
-        let parsed: KeyEnvelope = serde_json::from_value(new_env_val)
-            .map_err(|e| AppError::bad_request(format!("invalid key_envelope: {}", e)))?;
+    if let Some(parsed) = req.key_envelope {
         if matches!(
             &parsed,
             KeyEnvelope::E2eeInviteXwing {

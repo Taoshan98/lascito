@@ -320,11 +320,15 @@ pub async fn login(
         ));
     }
 
-    let username = req.username.as_deref().unwrap_or("").trim();
-    let password = req.password.as_deref().unwrap_or("");
-    if username.is_empty() || password.is_empty() {
+    let (Some(username), Some(password)) = (
+        req.username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        req.password.as_deref().filter(|s| !s.is_empty()),
+    ) else {
         return Err(AppError::bad_request("username and password are required"));
-    }
+    };
 
     let row = sqlx::query(
         "SELECT username, email, password_hash, totp_enabled, totp_secret_enc, locale FROM owner_account WHERE id = 1",
@@ -413,6 +417,7 @@ pub async fn logout(
         .path("/")
         .max_age(time::Duration::seconds(0))
         .http_only(true)
+        .secure(state.config.secure_cookies)
         .same_site(SameSite::Lax)
         .build();
     Ok((jar.add(removal), Json(json!({ "ok": true }))))

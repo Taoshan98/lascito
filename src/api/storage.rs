@@ -106,6 +106,9 @@ pub async fn test_s3(
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
+    if body.len() > 64 * 1024 {
+        return Err(AppError::bad_request("JSON body too large"));
+    }
     let ov: Option<TestS3Override> = if body.iter().all(|b| b.is_ascii_whitespace()) {
         None
     } else {

@@ -39,8 +39,10 @@ impl Config {
             .trim_end_matches('/')
             .to_string();
         let secure_cookies = env::var("LASCITO_SECURE_COOKIES")
-            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false);
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or_else(|| default_secure_cookies_for_url(&public_url));
         let scheduler_secs = env::var("LASCITO_SCHEDULER_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -135,6 +137,10 @@ impl Config {
     }
 }
 
+fn default_secure_cookies_for_url(public_url: &str) -> bool {
+    public_url.trim_start().starts_with("https://")
+}
+
 fn derive_webauthn_rp(public_url: &str) -> (String, String) {
     if let Ok(parsed) = url::Url::parse(public_url) {
         let host = parsed.host_str().unwrap_or("localhost").to_string();
@@ -210,4 +216,15 @@ fn write_file_0600(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_secure_cookies_for_url;
+
+    #[test]
+    fn defaults_secure_cookies_from_public_url_scheme() {
+        assert!(default_secure_cookies_for_url("https://vault.example"));
+        assert!(!default_secure_cookies_for_url("http://localhost:8080"));
+    }
 }
