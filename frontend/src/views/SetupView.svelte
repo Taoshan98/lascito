@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { ChevronRight, Feather } from '@lucide/svelte';
+  import { ChevronRight } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import LascitoLogo from '../components/LascitoLogo.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
+  import ThemeSwitcher from '../components/ThemeSwitcher.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
   import { applyHtmlLang, SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
 
@@ -46,27 +48,30 @@
   }
 </script>
 
-<main class="min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
+<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
   <div class="w-full max-w-lg space-y-6">
-    <div class="flex items-center justify-between">
+    <div class="flex items-center justify-between gap-2">
       <div class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
         <span class="brand-mark">
-          <Feather size={18} strokeWidth={1.9} aria-hidden="true" />
+          <LascitoLogo size={20} />
         </span>
         <span>{t(locale, 'brand')}</span>
       </div>
-      <div class="w-36">
-        <label for="setup-lang" class="visually-hidden">{t(locale, 'language')}</label>
-        <select
-          id="setup-lang"
-          aria-label={t(locale, 'language')}
-          value={locale}
-          onchange={(e) => setLocale((e.currentTarget as HTMLSelectElement).value as Locale)}
-        >
-          {#each SUPPORTED_LOCALES as item}
-            <option value={item.code}>{item.nativeName}</option>
-          {/each}
-        </select>
+      <div class="flex items-center gap-2">
+        <ThemeSwitcher {locale} compact />
+        <div class="w-32">
+          <label for="setup-lang" class="visually-hidden">{t(locale, 'language')}</label>
+          <select
+            id="setup-lang"
+            aria-label={t(locale, 'language')}
+            value={locale}
+            onchange={(e) => setLocale((e.currentTarget as HTMLSelectElement).value as Locale)}
+          >
+            {#each SUPPORTED_LOCALES as item}
+              <option value={item.code}>{item.nativeName}</option>
+            {/each}
+          </select>
+        </div>
       </div>
     </div>
 

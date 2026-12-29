@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CircleCheck, Feather } from '@lucide/svelte';
+  import { CircleCheck } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import LascitoLogo from '../components/LascitoLogo.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch } from '../lib/api';
@@ -59,12 +60,12 @@
   }
 </script>
 
-<main class="min-h-dvh flex items-center justify-center px-4 py-8 sm:py-14">
+<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-8 sm:py-14">
   <div class="w-full max-w-lg card p-5 sm:p-9 space-y-6">
     <div class="flex items-center justify-between gap-3">
       <div class="flex items-center gap-3 min-w-0">
         <div class="brand-mark w-10 h-10 rounded-2xl">
-          <Feather size={20} strokeWidth={1.8} aria-hidden="true" />
+          <LascitoLogo size={22} />
         </div>
         <h1 class="text-xl sm:text-2xl font-bold truncate">{t(activeLocale, 'inviteTitle')}</h1>
       </div>

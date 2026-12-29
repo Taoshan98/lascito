@@ -24,6 +24,8 @@
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
+  import ThemeSwitcher from '../components/ThemeSwitcher.svelte';
+  import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import { apiFetch, formatTimestamp, getCsrfToken } from '../lib/api';
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { localeNativeName, SUPPORTED_LOCALES, t, tf, type DictKey, type Locale } from '../lib/i18n';
@@ -1077,10 +1079,7 @@
                 {smtp.enabled ? t(locale, 'active') : t(locale, 'inactive')}
               </span>
             </div>
-            <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-              <input type="checkbox" bind:checked={smtp.enabled} />
-              <span>{t(locale, 'active')}</span>
-            </label>
+            <ToggleSwitch bind:checked={smtp.enabled} label={t(locale, 'active')} />
           </div>
 
           <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -1163,10 +1162,7 @@
               </div>
               <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'telegramDesc')}</p>
             </div>
-            <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-              <input type="checkbox" bind:checked={tg.enabled} />
-              <span>{t(locale, 'active')}</span>
-            </label>
+            <ToggleSwitch bind:checked={tg.enabled} label={t(locale, 'active')} />
           </div>
 
           <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
@@ -1348,10 +1344,7 @@
             </div>
             <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 's3Desc')}</p>
           </div>
-          <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
-            <input type="checkbox" bind:checked={s3.enabled} />
-            <span>{t(locale, 'active')}</span>
-          </label>
+          <ToggleSwitch bind:checked={s3.enabled} label={t(locale, 'active')} />
         </div>
 
         <div class="grid gap-4 sm:grid-cols-2">
@@ -1385,19 +1378,10 @@
           </div>
         </div>
 
-        <div class="space-y-2.5">
-          <label class="flex items-center gap-2.5 text-sm cursor-pointer">
-            <input type="checkbox" bind:checked={s3.force_path_style} />
-            <span>{t(locale, 's3PathStyle')}</span>
-          </label>
-          <label class="flex items-center gap-2.5 text-sm cursor-pointer">
-            <input type="checkbox" bind:checked={s3.sync_blobs} />
-            <span>{t(locale, 's3SyncBlobs')}</span>
-          </label>
-          <label class="flex items-center gap-2.5 text-sm cursor-pointer">
-            <input type="checkbox" bind:checked={s3.sync_db_snapshots} />
-            <span>{t(locale, 's3SyncSnapshots')}</span>
-          </label>
+        <div class="space-y-1.5">
+          <ToggleSwitch bind:checked={s3.force_path_style} label={t(locale, 's3PathStyle')} />
+          <ToggleSwitch bind:checked={s3.sync_blobs} label={t(locale, 's3SyncBlobs')} />
+          <ToggleSwitch bind:checked={s3.sync_db_snapshots} label={t(locale, 's3SyncSnapshots')} />
         </div>
 
         {#if s3.last_sync_at || s3.last_error}
@@ -1577,6 +1561,11 @@
             </div>
           {/if}
         </dl>
+
+        <div class="space-y-2 pt-3 border-t" style="border-color: var(--border)">
+          <p class="text-xs font-semibold" style="color: var(--ink-muted)">{t(locale, 'themeLabel')}</p>
+          <ThemeSwitcher {locale} />
+        </div>
 
         <div class="grid gap-2.5 pt-2 border-t" style="border-color: var(--border)">
           <button type="button" class="btn btn-secondary btn-sm w-full" onclick={() => selectTab('security')}>
@@ -1802,10 +1791,7 @@
             </label>
           {/each}
           <div class="pt-3 mt-2 border-t" style="border-color: var(--border)">
-            <label class="flex items-center gap-2.5 text-sm font-medium cursor-pointer">
-              <input type="checkbox" bind:checked={chEnabled} />
-              <span>{t(locale, 'active')}</span>
-            </label>
+            <ToggleSwitch bind:checked={chEnabled} label={t(locale, 'active')} />
           </div>
         </fieldset>
       </div>

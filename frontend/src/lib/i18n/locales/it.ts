@@ -52,6 +52,15 @@ export const it = {
   loginStep2Desc: 'Inserisci il codice a 6 cifre della tua app di autenticazione.',
   loginVerifyBtn: 'Verifica e accedi',
   loginBackBtn: 'Torna indietro',
+  themeLabel: 'Tema',
+  themeSystem: 'Sistema',
+  themeLight: 'Chiaro',
+  themeDark: 'Scuro',
+  notificationsLabel: 'Notifiche',
+  uploadPhaseEncrypt: 'Cifratura locale…',
+  uploadPhaseUpload: 'Caricamento…',
+  uploadCancel: 'Annulla caricamento',
+  uploadCancelled: 'Caricamento annullato.',
 
   // Dashboard
   switchStatus: 'Stato',

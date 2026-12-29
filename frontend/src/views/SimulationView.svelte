@@ -10,6 +10,7 @@
     ShieldCheck,
   } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
   import { t, type Locale } from '../lib/i18n';
   import { formatSwitchState } from '../lib/labels';
@@ -137,10 +138,7 @@
 
         <div class="card space-y-5">
           {#if !sim.active}
-            <label class="flex items-center gap-3 text-sm font-medium cursor-pointer">
-              <input type="checkbox" bind:checked={sendEmails} />
-              <span>{t(locale, 'simSendEmail')}</span>
-            </label>
+            <ToggleSwitch bind:checked={sendEmails} label={t(locale, 'simSendEmail')} />
             <button type="button" class="btn btn-primary w-full" disabled={busy} onclick={start}>
               <Play size={17} strokeWidth={2} aria-hidden="true" />
               <span>{t(locale, 'simStart')}</span>

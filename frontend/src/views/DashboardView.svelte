@@ -17,10 +17,12 @@
     X,
   } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import Skeleton from '../components/Skeleton.svelte';
   import { apiFetch, formatTimestamp } from '../lib/api';
   import { closeDialog, modalDialog } from '../lib/dialog';
   import { t, type Locale } from '../lib/i18n';
   import { formatCountdown, formatSwitchState, type BadgeTone } from '../lib/labels';
+  import { toast } from '../lib/toast';
 
   let { locale, navigate, totpEnabled }: { locale: Locale; navigate: (p: string) => void; totpEnabled: boolean } = $props();
 
@@ -80,10 +82,12 @@
     feedback = '';
     try {
       await apiFetch(path, { method: 'POST' });
-      feedback = msg;
+      toast.success(msg);
       await load();
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      const m = err instanceof Error ? err.message : String(err);
+      error = m;
+      toast.error(m);
     } finally {
       busy = false;
     }
@@ -181,7 +185,7 @@
   {/if}
 
   {#if !data || !stateInfo}
-    <div class="card py-12 text-center text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</div>
+    <Skeleton variant="hero" />
   {:else}
     {#if data.state.state === 'DELIVERED_LOCKED'}
       <div

@@ -22,7 +22,10 @@
   import AlertBanner from '../components/AlertBanner.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
-  import { apiFetch, formatBytes } from '../lib/api';
+  import Skeleton from '../components/Skeleton.svelte';
+  import ToggleSwitch from '../components/ToggleSwitch.svelte';
+  import { apiFetch, formatBytes, uploadFormDataWithProgress } from '../lib/api';
+  import { toast } from '../lib/toast';
   import {
     decryptItemField,
     encryptItemField,
@@ -79,6 +82,11 @@
   let feedback = $state('');
   let busy = $state(false);
   let uploading = $state(false);
+  let uploadPhase = $state<'encrypt' | 'upload'>('upload');
+  let uploadPercent = $state(0);
+  let uploadLoaded = $state(0);
+  let uploadTotal = $state(0);
+  let uploadAbort: AbortController | null = null;
 
   // Transient client-side unlocking material (never persisted on server!)
   let e2eePassphrase = $state('');
@@ -555,11 +563,32 @@
     }
   }
 
+  function cancelUpload() {
+    uploadAbort?.abort();
+  }
+
   async function handleFileUpload(e: Event) {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file || !rec) return;
+    await uploadMediaBlob(file, file.name, file.type || 'application/octet-stream', () => {
+      input.value = '';
+    });
+  }
+
+  async function uploadMediaBlob(
+    file: Blob,
+    fileName: string,
+    contentType: string,
+    onDone?: () => void,
+  ) {
+    if (!rec) return;
     uploading = true;
+    uploadPhase = isXWing || isDekE2ee ? 'encrypt' : 'upload';
+    uploadPercent = 0;
+    uploadLoaded = 0;
+    uploadTotal = file.size;
+    uploadAbort = new AbortController();
     error = '';
     feedback = '';
     try {
@@ -567,8 +596,8 @@
       const fd = new FormData();
       // Metadata fields MUST precede `file` for constant-RAM streaming upload.
       fd.append('item_id', itemId);
-      fd.append('original_name', file.name);
-      fd.append('content_type', file.type || 'application/octet-stream');
+      fd.append('original_name', fileName);
+      fd.append('content_type', contentType || 'application/octet-stream');
 
       const headers: Record<string, string> = {};
       if (isXWing) {
@@ -578,32 +607,48 @@
         const pt = new Uint8Array(await file.arrayBuffer());
         const encrypted = encryptLsct(itemDek, rec.id, itemId, pt);
         fd.append('client_encrypted', 'true');
-        fd.append('title', encryptItemField(itemDek, rec.id, `${itemId}:title`, file.name));
+        fd.append('title', encryptItemField(itemDek, rec.id, `${itemId}:title`, fileName));
         fd.append('payload', JSON.stringify({ v: 1, xwing_key }));
-        fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), file.name);
+        fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), fileName);
       } else if (isDekE2ee) {
         if (!unlockedDek) throw new Error(t(locale, 'unlockToEdit'));
         const pt = new Uint8Array(await file.arrayBuffer());
         const encrypted = encryptLsct(unlockedDek, rec.id, itemId, pt);
         fd.append('client_encrypted', 'true');
-        fd.append('title', encryptItemField(unlockedDek, rec.id, `${itemId}:title`, file.name));
-        fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), file.name);
+        fd.append('title', encryptItemField(unlockedDek, rec.id, `${itemId}:title`, fileName));
+        fd.append('file', new Blob([encrypted.buffer as ArrayBuffer]), fileName);
       } else {
-        fd.append('title', file.name);
+        fd.append('title', fileName);
         if (rec.security_tier === 'split_channel') {
           headers['X-Part-B'] = splitPartB.trim();
         }
-        fd.append('file', file);
+        fd.append('file', file, fileName);
       }
 
-      await apiFetch(`/recipients/${rec.id}/media`, { method: 'POST', headers, body: fd });
-      feedback = t(locale, 'fileSaved');
-      input.value = '';
+      uploadPhase = 'upload';
+      await uploadFormDataWithProgress(`/recipients/${rec.id}/media`, fd, {
+        headers,
+        signal: uploadAbort.signal,
+        onProgress: (info) => {
+          uploadPercent = info.percent;
+          uploadLoaded = info.loaded;
+          uploadTotal = info.total;
+        },
+      });
+      toast.success(t(locale, 'fileSaved'));
+      onDone?.();
       await load();
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        toast.info(t(locale, 'uploadCancelled'));
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        error = msg;
+        toast.error(msg);
+      }
     } finally {
       uploading = false;
+      uploadAbort = null;
     }
   }
 
@@ -702,8 +747,30 @@
     <AlertBanner kind="success" message={feedback} {locale} onDismiss={() => (feedback = '')} />
   {/if}
 
+  {#if uploading}
+    <div class="card space-y-3" role="status" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0">
+          <p class="text-sm font-semibold">
+            {uploadPhase === 'encrypt' ? t(locale, 'uploadPhaseEncrypt') : t(locale, 'uploadPhaseUpload')}
+          </p>
+          <p class="text-xs tabular-nums" style="color: var(--ink-muted)">
+            {uploadPercent}% · {formatBytes(uploadLoaded)} / {formatBytes(uploadTotal)}
+          </p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick={cancelUpload}>
+          <X size={14} strokeWidth={2} aria-hidden="true" />
+          <span>{t(locale, 'uploadCancel')}</span>
+        </button>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style="width: {uploadPercent}%"></div>
+      </div>
+    </div>
+  {/if}
+
   {#if !rec}
-    <div class="card py-12 text-center text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</div>
+    <Skeleton variant="cards" lines={3} />
   {:else}
     {const tier = $derived(formatTier(rec.security_tier, locale))}
     {const st = $derived(formatRecipientStatus(rec.status, locale))}
@@ -1010,13 +1077,13 @@
         </div>
 
         {#if rec?.security_tier === 'silent_link'}
-          <label class="flex items-start gap-2.5 text-sm cursor-pointer pb-1 lg:max-w-sm">
-            <input type="checkbox" class="mt-0.5" bind:checked={letterIncludeEmail} />
-            <span>
-              <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
-              <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
-            </span>
-          </label>
+          <div class="pb-1 lg:max-w-sm">
+            <ToggleSwitch
+              bind:checked={letterIncludeEmail}
+              label={t(locale, 'includeInEmailLabel')}
+              hint={t(locale, 'includeInEmailHint')}
+            />
+          </div>
         {/if}
       </div>
 
@@ -1106,13 +1173,11 @@
             <textarea id="rf-notes" rows="6" bind:value={refNotes}></textarea>
           </div>
           {#if rec?.security_tier === 'silent_link'}
-            <label class="flex items-start gap-2.5 text-sm cursor-pointer">
-              <input type="checkbox" class="mt-0.5" bind:checked={refIncludeEmail} />
-              <span>
-                <span class="block font-medium">{t(locale, 'includeInEmailLabel')}</span>
-                <span class="block text-xs" style="color: var(--ink-muted)">{t(locale, 'includeInEmailHint')}</span>
-              </span>
-            </label>
+            <ToggleSwitch
+              bind:checked={refIncludeEmail}
+              label={t(locale, 'includeInEmailLabel')}
+              hint={t(locale, 'includeInEmailHint')}
+            />
           {/if}
         </div>
       </div>
@@ -1208,10 +1273,7 @@
                 </div>
               {/if}
               {#if rec.has_pin}
-                <label class="flex items-center gap-2 text-xs cursor-pointer">
-                  <input type="checkbox" bind:checked={removePinFlag} />
-                  <span>{t(locale, 'removePin')}</span>
-                </label>
+                <ToggleSwitch bind:checked={removePinFlag} label={t(locale, 'removePin')} />
               {/if}
             </div>
           {/if}

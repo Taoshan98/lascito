@@ -5,12 +5,12 @@
     ChevronRight,
     Download,
     ExternalLink,
-    Feather,
     Lock,
     LockOpen,
     X,
   } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import LascitoLogo from '../components/LascitoLogo.svelte';
   import CopyButton from '../components/CopyButton.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
   import { apiFetch, formatBytes } from '../lib/api';
@@ -410,7 +410,7 @@
   {#if !data}
     <div class="text-center py-20 space-y-3">
       <div class="brand-mark mx-auto w-11 h-11 rounded-2xl">
-        <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
+        <LascitoLogo size={24} />
       </div>
       <p class="text-sm" style="color: var(--ink-muted)">{t(activeLocale, 'loading')}</p>
     </div>
@@ -425,7 +425,7 @@
 
     <header class="text-center space-y-3 pt-2">
       <div class="brand-mark mx-auto w-12 h-12 rounded-2xl">
-        <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
+        <LascitoLogo size={26} />
       </div>
       <h1 class="text-3xl sm:text-4xl font-bold tracking-tight">{t(activeLocale, 'portalTitle')}</h1>
       <p class="text-base max-w-lg mx-auto leading-relaxed" style="color: var(--ink-muted)">

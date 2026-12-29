@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .bg { fill: #265367; }
+    .fg { stroke: #f8fafc; }
+    .seal { fill: #f8fafc; }
+    .dot { fill: #265367; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #1a2c36; }
+      .fg { stroke: #7ec0dd; }
+      .seal { fill: #7ec0dd; }
+      .dot { fill: #1a2c36; }
+    }
+  </style>
+  <rect class="bg" width="64" height="64" rx="16" />
+  <rect class="fg" x="12" y="18" width="40" height="28" rx="6" stroke-width="3.6" stroke-linejoin="round" />
+  <path class="fg" d="M14.5 22L29.1 33.4C30.8 34.7 33.2 34.7 34.9 33.4L49.5 22" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle class="seal" cx="32" cy="34.5" r="6" />
+  <circle class="dot" cx="32" cy="34.5" r="2.2" />
+</svg>

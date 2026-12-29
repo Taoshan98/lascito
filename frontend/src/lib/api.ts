@@ -59,6 +59,95 @@ export async function apiFetch<T = Record<string, unknown>>(
   return {} as T;
 }
 
+export interface UploadProgressInfo {
+  loaded: number;
+  total: number;
+  percent: number;
+}
+
+export function uploadFormDataWithProgress<T = Record<string, unknown>>(
+  path: string,
+  formData: FormData,
+  opts?: {
+    headers?: Record<string, string>;
+    onProgress?: (info: UploadProgressInfo) => void;
+    signal?: AbortSignal;
+  },
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/v1${path}`, true);
+    xhr.withCredentials = true;
+    if (csrfToken) {
+      xhr.setRequestHeader('X-CSRF-Token', csrfToken);
+    }
+    if (opts?.headers) {
+      for (const [k, v] of Object.entries(opts.headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+    }
+
+    const onAbort = () => {
+      xhr.abort();
+    };
+    if (opts?.signal) {
+      if (opts.signal.aborted) {
+        reject(new DOMException('Upload aborted', 'AbortError'));
+        return;
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const cleanup = () => {
+      if (opts?.signal) {
+        opts.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    xhr.upload.addEventListener('progress', (ev) => {
+      if (ev.lengthComputable && opts?.onProgress) {
+        const percent = ev.total > 0 ? Math.min(100, Math.round((ev.loaded / ev.total) * 100)) : 0;
+        opts.onProgress({ loaded: ev.loaded, total: ev.total, percent });
+      }
+    });
+
+    xhr.addEventListener('load', () => {
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as T) : ({} as T);
+          resolve(parsed);
+        } catch {
+          resolve({} as T);
+        }
+        return;
+      }
+      let message = xhr.statusText || 'Upload failed';
+      let code = 'error';
+      try {
+        const data = JSON.parse(xhr.responseText) as { error?: string; code?: string };
+        if (data?.error) message = data.error;
+        if (data?.code) code = data.code;
+      } catch {
+        // ignore non-JSON body
+      }
+      reject(new ApiError(xhr.status, code, message));
+    });
+
+    xhr.addEventListener('error', () => {
+      cleanup();
+      reject(new ApiError(0, 'network_error', 'Network error during upload'));
+    });
+
+    xhr.addEventListener('abort', () => {
+      cleanup();
+      reject(new DOMException('Upload aborted', 'AbortError'));
+    });
+
+    xhr.send(formData);
+  });
+}
+
 export function formatTimestamp(epochSecs: number | null | undefined, locale: Locale): string {
   if (!epochSecs) return '—';
   const tag = LOCALE_BCP47[locale] ?? 'en-US';

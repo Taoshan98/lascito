@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
-    Feather,
     HeartPulse,
     LogOut,
     Play,
@@ -9,6 +8,9 @@
     ShieldCheck,
     Users,
   } from '@lucide/svelte';
+  import LascitoLogo from './components/LascitoLogo.svelte';
+  import ThemeSwitcher from './components/ThemeSwitcher.svelte';
+  import ToastContainer from './components/ToastContainer.svelte';
   import { apiFetch, setCsrfToken } from './lib/api';
   import { applyHtmlLang, getInitialLocale, t, type Locale } from './lib/i18n';
   import { initials } from './lib/labels';
@@ -146,9 +148,9 @@
 {:else if checkinMatch}
   <QuickCheckinView token={checkinMatch[1]} {locale} />
 {:else if loading}
-  <main class="min-h-dvh flex flex-col items-center justify-center px-4 gap-3">
-    <div class="brand-mark w-11 h-11 rounded-2xl">
-      <Feather size={22} strokeWidth={1.8} aria-hidden="true" />
+  <main class="auth-backdrop min-h-dvh flex flex-col items-center justify-center px-4 gap-3">
+    <div class="brand-mark w-12 h-12 rounded-2xl">
+      <LascitoLogo size={24} />
     </div>
     <p class="text-sm" style="color: var(--ink-muted)">{t(locale, 'loading')}</p>
   </main>
@@ -168,7 +170,7 @@
           onclick={() => navigate('/')}
         >
           <span class="brand-mark">
-            <Feather size={18} strokeWidth={1.9} aria-hidden="true" />
+            <LascitoLogo size={20} />
           </span>
           <span>{t(locale, 'brand')}</span>
         </button>
@@ -189,7 +191,9 @@
         </nav>
       </div>
 
-      <div class="sidebar-profile">
+      <div class="space-y-3">
+        <ThemeSwitcher {locale} />
+        <div class="sidebar-profile">
         <button
           type="button"
           class="sidebar-profile-btn"
@@ -215,6 +219,7 @@
           <LogOut size={17} strokeWidth={1.8} aria-hidden="true" />
         </button>
       </div>
+      </div>
     </aside>
 
     <!-- Mobile/tablet compact topbar -->
@@ -226,12 +231,13 @@
         onclick={() => navigate('/')}
       >
         <span class="brand-mark w-8 h-8 rounded-lg">
-          <Feather size={16} strokeWidth={1.9} aria-hidden="true" />
+          <LascitoLogo size={17} />
         </span>
         <span>{t(locale, 'brand')}</span>
       </button>
 
       <div class="flex items-center gap-1.5 shrink-0">
+        <ThemeSwitcher {locale} compact />
         <button
           type="button"
           class="avatar w-9 h-9 text-xs border-0 cursor-pointer"
@@ -256,25 +262,29 @@
 
     <!-- Full-width main workspace -->
     <main class="app-main">
-      {#if recipientEditMatch}
-        <RecipientEditorView {locale} recipientId={recipientEditMatch[1]} {navigate} />
-      {:else if urlPath === '/recipients'}
-        <RecipientsView {locale} {navigate} />
-      {:else if urlPath === '/heartbeats'}
-        <HeartbeatsView {locale} />
-      {:else if urlPath === '/simulation'}
-        <SimulationView {locale} />
-      {:else if urlPath === '/settings'}
-        <SettingsView
-          {locale}
-          initialTab={settingsTab}
-          {owner}
-          onLocaleChange={changeLocale}
-          onAuthChange={refreshStatus}
-        />
-      {:else}
-        <DashboardView {locale} {navigate} totpEnabled={Boolean(owner?.totp_enabled)} />
-      {/if}
+      {#key urlPath + urlSearch}
+        <div class="view-enter">
+          {#if recipientEditMatch}
+            <RecipientEditorView {locale} recipientId={recipientEditMatch[1]} {navigate} />
+          {:else if urlPath === '/recipients'}
+            <RecipientsView {locale} {navigate} />
+          {:else if urlPath === '/heartbeats'}
+            <HeartbeatsView {locale} />
+          {:else if urlPath === '/simulation'}
+            <SimulationView {locale} />
+          {:else if urlPath === '/settings'}
+            <SettingsView
+              {locale}
+              initialTab={settingsTab}
+              {owner}
+              onLocaleChange={changeLocale}
+              onAuthChange={refreshStatus}
+            />
+          {:else}
+            <DashboardView {locale} {navigate} totpEnabled={Boolean(owner?.totp_enabled)} />
+          {/if}
+        </div>
+      {/key}
     </main>
 
     <!-- Mobile/tablet fixed bottom tab navigation -->
@@ -294,3 +304,5 @@
     </nav>
   </div>
 {/if}
+
+<ToastContainer {locale} />

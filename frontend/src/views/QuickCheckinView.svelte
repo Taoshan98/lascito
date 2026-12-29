@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { CircleCheck, Feather } from '@lucide/svelte';
+  import { CircleCheck } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import LascitoLogo from '../components/LascitoLogo.svelte';
   import { apiFetch } from '../lib/api';
   import { applyHtmlLang, isSupportedLocale, SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
 
@@ -49,11 +50,11 @@
   }
 </script>
 
-<main class="min-h-dvh flex items-center justify-center px-4 py-8 sm:py-14">
+<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-8 sm:py-14">
   <div class="w-full max-w-md card p-5 sm:p-9 space-y-5 text-center">
     <div class="flex items-center justify-between gap-2">
       <div class="brand-mark w-10 h-10 rounded-2xl">
-        <Feather size={20} strokeWidth={1.8} aria-hidden="true" />
+        <LascitoLogo size={22} />
       </div>
       <div class="w-32">
         <label for="checkin-lang" class="visually-hidden">{t(activeLocale, 'language')}</label>

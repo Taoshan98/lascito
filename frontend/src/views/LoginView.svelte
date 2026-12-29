@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { ArrowLeft, Feather } from '@lucide/svelte';
+  import { ArrowLeft } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
+  import LascitoLogo from '../components/LascitoLogo.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
+  import ThemeSwitcher from '../components/ThemeSwitcher.svelte';
   import { apiFetch, setCsrfToken } from '../lib/api';
   import { SUPPORTED_LOCALES, t, type Locale } from '../lib/i18n';
 
@@ -115,36 +117,39 @@
   }
 </script>
 
-<main class="min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
+<main class="auth-backdrop min-h-dvh flex items-center justify-center px-4 py-8 sm:py-12">
   <div class="w-full max-w-md space-y-6">
-    <div class="flex items-center justify-between">
+    <div class="flex items-center justify-between gap-2">
       <div class="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight">
         <span class="brand-mark">
-          <Feather size={18} strokeWidth={1.9} aria-hidden="true" />
+          <LascitoLogo size={20} />
         </span>
         <span>{t(locale, 'brand')}</span>
       </div>
-      <div class="w-36">
-        <label for="login-lang" class="visually-hidden">{t(locale, 'language')}</label>
-        <select
-          id="login-lang"
-          aria-label={t(locale, 'language')}
-          value={locale}
-          onchange={(e) => onLocaleChange((e.currentTarget as HTMLSelectElement).value as Locale)}
-        >
-          {#each SUPPORTED_LOCALES as item}
-            <option value={item.code}>{item.nativeName}</option>
-          {/each}
-        </select>
+      <div class="flex items-center gap-2">
+        <ThemeSwitcher {locale} compact />
+        <div class="w-32">
+          <label for="login-lang" class="visually-hidden">{t(locale, 'language')}</label>
+          <select
+            id="login-lang"
+            aria-label={t(locale, 'language')}
+            value={locale}
+            onchange={(e) => onLocaleChange((e.currentTarget as HTMLSelectElement).value as Locale)}
+          >
+            {#each SUPPORTED_LOCALES as item}
+              <option value={item.code}>{item.nativeName}</option>
+            {/each}
+          </select>
+        </div>
       </div>
     </div>
 
-    <div class="card p-5 sm:p-8 space-y-6">
+    <div class="card p-6 sm:p-8 space-y-6">
       <div class="space-y-1.5">
-        <h1 class="text-2xl font-bold">
+        <h1 id="login-heading" class="text-2xl font-bold">
           {step === 2 ? t(locale, 'loginStep2Title') : t(locale, 'loginTitle')}
         </h1>
-        <p class="text-sm" style="color: var(--ink-muted)">
+        <p id="login-desc" class="text-sm" style="color: var(--ink-muted)">
           {step === 2 ? t(locale, 'loginStep2Desc') : t(locale, 'tagline')}
         </p>
       </div>
@@ -157,14 +162,17 @@
         <form class="space-y-4" onsubmit={submitStep1}>
           <div>
             <label for="login-user" class="field-label">{t(locale, 'username')}</label>
+            <!-- svelte-ignore a11y_autofocus -->
             <input
               id="login-user"
               name="username"
               type="text"
-              autocomplete="username"
+              autocomplete="username webauthn"
+              aria-describedby="login-desc"
               autocorrect="off"
               autocapitalize="none"
               spellcheck="false"
+              autofocus
               required
               bind:value={username}
             />
