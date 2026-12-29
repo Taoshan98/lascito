@@ -414,7 +414,7 @@
       {:else if passkeys.length === 0}
         <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'passkeysEmpty')}</p>
       {:else}
-        <div class="divide-y" style="border-color: var(--border)">
+        <div class="divide-y divide-[var(--border)]">
           {#each passkeys as pk}
             <div class="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
               <div class="min-w-0 space-y-0.5">

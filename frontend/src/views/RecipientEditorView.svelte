@@ -1476,9 +1476,9 @@
           {/if}
         </div>
       {:else}
-        <div class="divide-y" style="border-color: var(--border)">
+        <div class="p-6 space-y-5">
           {#if rec?.security_tier === 'silent_link'}
-            <div class="p-6">
+            <div>
               <label for="er-mode" class="field-label">{t(locale, 'deliveryMode')}</label>
               <select id="er-mode" bind:value={editDeliveryMode}>
                 <option value="portal">{t(locale, 'deliveryPortal')}</option>
@@ -1487,7 +1487,7 @@
               <span class="field-hint">{t(locale, 'deliveryEmailDirectHint')}</span>
             </div>
 
-            <div class="p-6 space-y-3">
+            <div class="pt-5 border-t space-y-3" style="border-color: var(--border)">
               <div class="flex items-center justify-between gap-2">
                 <label for="er-pin" class="field-label mb-0">{t(locale, 'softPin')}</label>
                 <span class="inline-flex items-center gap-1.5 text-xs" style="color: {rec.has_pin ? 'var(--safe)' : 'var(--ink-muted)'}">
@@ -1505,7 +1505,7 @@
           {/if}
 
           {#if rec && (rec.active_portal_tokens ?? 0) > 0}
-            <div class="p-6 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-3 {rec.security_tier === 'silent_link' ? 'pt-5 border-t' : ''}" style="border-color: var(--border)">
               <span class="text-sm" style="color: var(--ink-muted)">
                 {t(locale, 'activeLinksCount')}:
                 <strong class="tabular-nums ml-1" style="color: var(--ink)">{rec.active_portal_tokens}</strong>

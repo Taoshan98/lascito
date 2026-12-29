@@ -466,7 +466,7 @@
       {#if healthLog.length > 0}
         <div class="settings-row space-y-2.5">
           <p class="text-xs font-semibold uppercase tracking-wider" style="color: var(--ink-muted)">{t(locale, 'smtpHistory')}</p>
-          <div class="divide-y" style="border-color: var(--border)">
+          <div class="divide-y divide-[var(--border)]">
             {#each healthLog.slice(0, 5) as h}
               <div class="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center gap-3 text-xs">
                 <span class="inline-flex items-center gap-1.5 font-medium" style="color: {h.ok ? 'var(--safe)' : 'var(--danger)'}">
@@ -541,7 +541,7 @@
       {#if channels.length === 0}
         <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noChannels')}</p>
       {:else}
-        <div class="divide-y" style="border-color: var(--border)">
+        <div class="divide-y divide-[var(--border)]">
           {#each channels as ch}
             <div class="py-3.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-3">
               <div class="space-y-0.5 min-w-0">

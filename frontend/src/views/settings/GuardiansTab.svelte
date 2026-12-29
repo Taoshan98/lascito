@@ -183,7 +183,7 @@
       {:else if filteredGuardians.length === 0}
         <p class="text-sm py-6 text-center" style="color: var(--ink-muted)">{t(locale, 'noFilterMatches')}</p>
       {:else}
-        <div class="divide-y" style="border-color: var(--border)">
+        <div class="divide-y divide-[var(--border)]">
           {#each filteredGuardians as g (g.id)}
             <div class="py-4 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-4">
               <div class="flex items-center gap-3.5 min-w-0">
