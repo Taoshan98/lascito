@@ -1,6 +1,6 @@
 [package]
 name = "lascito"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2021"
 license = "MIT"
 description = "Self-hosted, Post-Quantum ready Digital Legacy Vault & Dead Man's Switch"
