@@ -1,4 +1,4 @@
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 
-use crate::api::{now_utc, require_session, require_session_csrf, AppState};
+use crate::api::{now_utc, require_session, require_session_csrf, unwrap_optional_json, AppState};
 use crate::error::{AppError, AppResult};
 use crate::notify::channels::{
     create_channel, delete_channel, list_channels, load_channel_raw, record_channel_test_result,
@@ -23,20 +23,6 @@ use crate::notify::{
     SmtpUpdate,
 };
 use crate::state_machine::append_audit;
-
-const MAX_OPTIONAL_JSON_BYTES: usize = 64 * 1024;
-
-fn parse_optional_json<T: for<'de> Deserialize<'de>>(bytes: &Bytes) -> AppResult<Option<T>> {
-    if bytes.len() > MAX_OPTIONAL_JSON_BYTES {
-        return Err(AppError::bad_request("JSON body too large"));
-    }
-    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
-        return Ok(None);
-    }
-    let val = serde_json::from_slice::<T>(bytes)
-        .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
-    Ok(Some(val))
-}
 
 async fn owner_locale_and_sim(state: &AppState) -> AppResult<(String, String)> {
     let row = sqlx::query("SELECT simulation_email, locale FROM owner_account WHERE id = 1")
@@ -157,10 +143,10 @@ pub async fn test_smtp(
     State(state): State<AppState>,
     jar: CookieJar,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Json<TestSmtpOverride>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
-    let ov: Option<TestSmtpOverride> = parse_optional_json(&body)?;
+    let ov: Option<TestSmtpOverride> = unwrap_optional_json(body)?;
     let cfg = merge_smtp_override(load_smtp_config(&state.pool, &state.master_key).await?, ov);
 
     if cfg.host.trim().is_empty() {
@@ -193,10 +179,10 @@ pub async fn run_smtp_health(
     State(state): State<AppState>,
     jar: CookieJar,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Json<TestSmtpOverride>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
-    let ov: Option<TestSmtpOverride> = parse_optional_json(&body)?;
+    let ov: Option<TestSmtpOverride> = unwrap_optional_json(body)?;
     let cfg = merge_smtp_override(load_smtp_config(&state.pool, &state.master_key).await?, ov);
     if cfg.host.trim().is_empty() {
         return Err(AppError::bad_request("SMTP host is required"));
@@ -298,10 +284,10 @@ pub async fn test_telegram(
     State(state): State<AppState>,
     jar: CookieJar,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Json<TestTelegramOverride>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
-    let ov: Option<TestTelegramOverride> = parse_optional_json(&body)?;
+    let ov: Option<TestTelegramOverride> = unwrap_optional_json(body)?;
     let stored = load_telegram_config(&state.pool, &state.master_key).await?;
 
     let token = ov

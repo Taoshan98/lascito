@@ -16,6 +16,7 @@ pub mod vault;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
@@ -135,6 +136,17 @@ pub async fn require_not_locked(state: &AppState) -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+pub fn unwrap_optional_json<T>(res: Result<Json<T>, JsonRejection>) -> AppResult<Option<T>> {
+    match res {
+        Ok(Json(v)) => Ok(Some(v)),
+        Err(JsonRejection::MissingJsonContentType(_)) => Ok(None),
+        Err(JsonRejection::JsonSyntaxError(e)) if e.body_text().contains("EOF while parsing") => {
+            Ok(None)
+        }
+        Err(e) => Err(AppError::bad_request(format!("invalid JSON body: {e}"))),
+    }
 }
 
 pub fn build_router(state: AppState) -> Router {

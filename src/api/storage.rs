@@ -1,4 +1,4 @@
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
@@ -6,7 +6,7 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::api::{now_utc, require_session, require_session_csrf, AppState};
+use crate::api::{now_utc, require_session, require_session_csrf, unwrap_optional_json, AppState};
 use crate::error::{AppError, AppResult};
 use crate::state_machine::append_audit;
 use crate::storage::s3::{
@@ -103,20 +103,10 @@ pub async fn test_s3(
     State(state): State<AppState>,
     jar: CookieJar,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Json<TestS3Override>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let _sess = require_session_csrf(&state, &jar, &headers).await?;
-    if body.len() > 64 * 1024 {
-        return Err(AppError::bad_request("JSON body too large"));
-    }
-    let ov: Option<TestS3Override> = if body.iter().all(|b| b.is_ascii_whitespace()) {
-        None
-    } else {
-        Some(
-            serde_json::from_slice(&body)
-                .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?,
-        )
-    };
+    let ov: Option<TestS3Override> = unwrap_optional_json(body)?;
     let stored = load_s3_config(&state.pool, &state.master_key).await?;
     let eff = S3Settings {
         enabled: true,
