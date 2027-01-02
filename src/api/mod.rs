@@ -7,6 +7,7 @@ pub mod oidc;
 pub mod passkeys;
 pub mod portal;
 pub mod recipients;
+pub mod shared_groups;
 pub mod simulation;
 pub mod storage;
 pub mod switch;
@@ -221,6 +222,28 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/recipients/{id}/items/{item_id}",
             put(recipients::update_item).delete(recipients::delete_item),
+        )
+        .route(
+            "/recipients/{id}/items/{item_id}/copy",
+            post(shared_groups::copy_item),
+        )
+        .route(
+            "/recipients/{id}/items/{item_id}/blob",
+            get(recipients::download_item_blob),
+        )
+        // Shared groups (Plan 05 — Zero Blast Radius multi-recipient sharing)
+        .route(
+            "/shared-groups",
+            get(shared_groups::list).post(shared_groups::create),
+        )
+        .route("/shared-groups/{id}", patch(shared_groups::update))
+        .route(
+            "/shared-groups/{id}/assignments/{recipient_id}/sync",
+            post(shared_groups::sync_assignment),
+        )
+        .route(
+            "/shared-groups/{id}/assignments/{recipient_id}",
+            axum::routing::delete(shared_groups::delete_assignment),
         )
         .route(
             "/recipients/{id}/media",

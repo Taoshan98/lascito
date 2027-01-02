@@ -4431,3 +4431,540 @@ async fn system_info_and_update_check_roundtrip() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn plan05_shared_groups_copy_sync_unlink_remove_and_privacy() {
+    use lascito::crypto::envelope::{unwrap_dek_tier1, KeyEnvelope};
+    use lascito::crypto::sha256_hex;
+
+    let (dir, app, state) = build_test_app().await;
+
+    // 0. Verify PRAGMA foreign_key_check is completely clean after migration 0004
+    let fk_errors: Vec<sqlx::sqlite::SqliteRow> = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+    assert!(fk_errors.is_empty(), "expected zero FK errors after 0004");
+
+    // 1. Setup owner
+    let (st_setup, h_setup, setup_body) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/setup",
+        None,
+        None,
+        Some(json!({
+            "username": "owner",
+            "email": "owner@example.com",
+            "password": "CorrectHorseBatteryStaple1!",
+            "locale": "it"
+        })),
+    )
+    .await;
+    assert_eq!(st_setup, StatusCode::OK, "setup failed: {setup_body}");
+    let cookie = extract_cookie(&h_setup);
+    let csrf = setup_body["csrf_token"].as_str().unwrap().to_string();
+
+    // 2. Create 3 Tier 1 recipients (Ana, Bob, Clara)
+    let mut rec_ids = Vec::new();
+    for (name, email) in [
+        ("Ana", "ana@example.com"),
+        ("Bob", "bob@example.com"),
+        ("Clara", "clara@example.com"),
+    ] {
+        let (st, _, body) = send_json(
+            &app,
+            Method::POST,
+            "/api/v1/recipients",
+            Some(&cookie),
+            Some(&csrf),
+            Some(json!({
+                "name": name,
+                "email": email,
+                "locale": "it",
+                "security_tier": "silent_link"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "create recipient {name}: {body}");
+        rec_ids.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (ana, bob, clara) = (&rec_ids[0], &rec_ids[1], &rec_ids[2]);
+
+    // 3. Create letter, external_ref, and streaming managed_media (150 KiB) in Ana's envelope
+    let (_, _, letter_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "item_type": "letter",
+            "title": "Conti condivisi",
+            "payload": { "markdown": "Dettagli **importanti**" }
+        })),
+    )
+    .await;
+    let letter_id = letter_res["id"].as_str().unwrap().to_string();
+
+    let (_, _, ref_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "item_type": "external_ref",
+            "title": "Portale banca",
+            "payload": { "url": "https://bank.example", "notes": "Note", "secret": "ABC-123" }
+        })),
+    )
+    .await;
+    let ref_id = ref_res["id"].as_str().unwrap().to_string();
+
+    let media_pt: Vec<u8> = (0usize..150_000)
+        .map(|i| (i.wrapping_mul(37) & 0xFF) as u8)
+        .collect();
+    let boundary = "----LascitoCopyTest";
+    let mp = build_multipart_body(
+        boundary,
+        "atto.bin",
+        "application/octet-stream",
+        &media_pt,
+        "Atto casa",
+    );
+    let req_up = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/v1/recipients/{ana}/media"))
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp))
+        .unwrap();
+    let resp_up = app.clone().oneshot(req_up).await.unwrap();
+    assert_eq!(resp_up.status(), StatusCode::OK);
+    let up_json: Value =
+        serde_json::from_slice(&resp_up.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let media_id = up_json["item_id"].as_str().unwrap().to_string();
+
+    // 4. Phase A: Tier 1 -> Tier 1 streaming copy of letter, external_ref, and managed_media to Bob
+    let (st_cl, _, cl_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items/{letter_id}/copy"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "target_recipient_ids": [bob] })),
+    )
+    .await;
+    assert_eq!(st_cl, StatusCode::OK, "copy letter failed: {cl_res}");
+
+    let (st_cr, _, cr_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items/{ref_id}/copy"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "target_recipient_ids": [bob] })),
+    )
+    .await;
+    assert_eq!(st_cr, StatusCode::OK, "copy ref failed: {cr_res}");
+
+    let (st_cm, _, cm_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items/{media_id}/copy"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "target_recipient_ids": [bob] })),
+    )
+    .await;
+    assert_eq!(st_cm, StatusCode::OK, "copy media failed: {cm_res}");
+    let bob_media_id = cm_res["copied"][0]["item_id"].as_str().unwrap().to_string();
+    let bob_media_sk = cm_res["copied"][0]["storage_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Verify independent storage_keys, distinct ciphertext bytes, and AAD isolation
+    let ana_blob_row = sqlx::query(
+        "SELECT b.storage_key FROM blobs b JOIN envelope_items e ON e.blob_id = b.id WHERE e.id = ?",
+    )
+    .bind(&media_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let ana_sk: String = ana_blob_row.get("storage_key");
+    assert_ne!(ana_sk, bob_media_sk);
+    let ana_cipher = std::fs::read(dir.path().join("blobs").join(&ana_sk)).unwrap();
+    let bob_cipher = std::fs::read(dir.path().join("blobs").join(&bob_media_sk)).unwrap();
+    assert_ne!(ana_cipher, bob_cipher);
+
+    let ana_env: KeyEnvelope = serde_json::from_str(
+        &sqlx::query_scalar::<_, String>("SELECT key_envelope_json FROM recipients WHERE id = ?")
+            .bind(ana)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let bob_env: KeyEnvelope = serde_json::from_str(
+        &sqlx::query_scalar::<_, String>("SELECT key_envelope_json FROM recipients WHERE id = ?")
+            .bind(bob)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let ana_dek = unwrap_dek_tier1(&state.master_key, ana, &ana_env).unwrap();
+    let bob_dek = unwrap_dek_tier1(&state.master_key, bob, &bob_env).unwrap();
+    let bob_dec = state
+        .store
+        .read_decrypted_all(&bob_media_sk, &bob_dek, bob, &bob_media_id)
+        .await
+        .unwrap();
+    assert_eq!(bob_dec, media_pt);
+    assert!(state
+        .store
+        .read_decrypted_all(&bob_media_sk, &ana_dek, ana, &media_id)
+        .await
+        .is_err());
+
+    // 5. Phase B: Shared group with show_co_recipients = false (ZERO portal metadata leak)
+    let bob_letter_id = cl_res["copied"][0]["item_id"].as_str().unwrap().to_string();
+    let (st_grp, _, grp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/shared-groups",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "source_recipient_id": ana,
+            "source_item_id": letter_id,
+            "show_co_recipients": false,
+            "assignments": [
+                { "recipient_id": bob, "item_id": bob_letter_id, "synced_revision": 1 },
+                { "recipient_id": clara, "item_id": null, "synced_revision": 0 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_grp, StatusCode::OK, "create group failed: {grp_res}");
+    let group_id = grp_res["id"].as_str().unwrap().to_string();
+
+    // Pending count surfaces in /switch and /recipients
+    let (_, _, sw_res) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/switch",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(sw_res["summary"]["pending_shared_updates"], 1);
+    let (_, _, recs_res) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/recipients",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    let clara_row = recs_res["recipients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == *clara)
+        .unwrap();
+    assert_eq!(clara_row["pending_shared_count"], 1);
+
+    // Check zero leak on Bob's portal when show_co_recipients = 0
+    let bob_tok = "bob-portal-tok-001";
+    sqlx::query(
+        "INSERT INTO delivery_tokens (id, token_hash, purpose, recipient_id, created_at)
+         VALUES ('ptok-bob', ?, 'portal_live', ?, 100)",
+    )
+    .bind(sha256_hex(bob_tok.as_bytes()))
+    .bind(bob)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let (st_p0, _, p0) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/portal/{bob_tok}"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st_p0, StatusCode::OK);
+    let p0_str = p0.to_string();
+    assert!(!p0_str.contains("shared_group"));
+    assert!(!p0_str.contains("synced_revision"));
+    assert!(!p0_str.contains("co_recipients"));
+    assert!(!p0_str.contains("Ana"));
+    assert!(!p0_str.contains("Clara"));
+
+    // 6. Toggle show_co_recipients = true (bumps revision) and sync Clara & Bob server-side
+    let (st_patch, _, patch_res) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/shared-groups/{group_id}"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "show_co_recipients": true,
+            "upsert_assignments": [
+                { "recipient_id": ana, "item_id": letter_id, "synced_revision": 2 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_patch, StatusCode::OK);
+    assert_eq!(patch_res["current_revision"], 2);
+
+    let (st_sb, _, sb_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/shared-groups/{group_id}/assignments/{bob}/sync"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_sb, StatusCode::OK, "sync bob failed: {sb_res}");
+
+    let (st_sc, _, sc_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/shared-groups/{group_id}/assignments/{clara}/sync"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_sc, StatusCode::OK, "sync clara failed: {sc_res}");
+    let clara_letter_id = sc_res["item_id"].as_str().unwrap().to_string();
+
+    // Portal for Bob now shows ONLY names (no emails or IDs)
+    let (_, _, p1) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/v1/portal/{bob_tok}"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    let bob_letter_entry = p1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == bob_letter_id)
+        .unwrap();
+    let co_arr = bob_letter_entry["payload"]["co_recipients"]
+        .as_array()
+        .unwrap();
+    assert_eq!(co_arr.len(), 2);
+    let co_json = json!(co_arr).to_string();
+    assert!(co_json.contains("Ana") && co_json.contains("Clara"));
+    assert!(!co_json.contains("example.com"));
+    assert!(!co_json.contains(ana) && !co_json.contains(clara));
+
+    // 7. mode=unlink preserves Bob's envelope_item; mode=remove deletes Clara's item
+    let (st_ul, _, ul_res) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/shared-groups/{group_id}/assignments/{bob}?mode=unlink"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_ul, StatusCode::OK);
+    assert_eq!(ul_res["group_deleted"], false);
+    let bob_still_there: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM envelope_items WHERE id = ?")
+            .bind(&bob_letter_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(bob_still_there, 1);
+
+    let (st_rm, _, rm_res) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/shared-groups/{group_id}/assignments/{clara}?mode=remove"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_rm, StatusCode::OK);
+    assert_eq!(rm_res["group_deleted"], false);
+    let clara_gone: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM envelope_items WHERE id = ?")
+        .bind(&clara_letter_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(clara_gone, 0);
+
+    // Removing the last assignment (Ana) cleans up the orphaned shared_groups row
+    let (st_last, _, last_res) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/shared-groups/{group_id}/assignments/{ana}?mode=unlink"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_last, StatusCode::OK);
+    assert_eq!(last_res["group_deleted"], true);
+    let orphan_groups: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shared_groups WHERE id = ?")
+        .bind(&group_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(orphan_groups, 0);
+
+    // 8. Recipient cascade delete cleans up orphaned shared_groups & ON DELETE SET NULL on item delete
+    let (st_g2, _, g2_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/shared-groups",
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({
+            "source_recipient_id": ana,
+            "source_item_id": media_id,
+            "assignments": [
+                { "recipient_id": bob, "item_id": bob_media_id, "synced_revision": 1 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_g2, StatusCode::OK);
+    let g2_id = g2_res["id"].as_str().unwrap().to_string();
+
+    // Direct delete of Bob's media item -> assignment.item_id becomes NULL (not deleted)
+    let (st_di, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/recipients/{bob}/items/{bob_media_id}"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_di, StatusCode::OK);
+    let bob_item_after: Option<String> = sqlx::query_scalar(
+        "SELECT item_id FROM shared_group_assignments WHERE shared_group_id = ? AND recipient_id = ?",
+    )
+    .bind(&g2_id)
+    .bind(bob)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(bob_item_after.is_none());
+
+    // Mark Bob delivered -> copy/sync/remove rejected with 409 Conflict
+    sqlx::query(
+        "UPDATE recipients SET status = 'delivered', delivered_at = 1700000000 WHERE id = ?",
+    )
+    .bind(bob)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let (st_c409, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items/{letter_id}/copy"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "target_recipient_ids": [bob] })),
+    )
+    .await;
+    assert_eq!(st_c409, StatusCode::CONFLICT);
+    let (st_s409, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/shared-groups/{g2_id}/assignments/{bob}/sync"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_s409, StatusCode::CONFLICT);
+    let (st_d409, _, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/shared-groups/{g2_id}/assignments/{bob}?mode=remove"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    assert_eq!(st_d409, StatusCode::CONFLICT);
+
+    // DELIVERED_LOCKED guard blocks mutations (423 Locked)
+    sqlx::query(
+        "UPDATE switch_state SET state = 'DELIVERED_LOCKED', locked_at = 1700000000 WHERE id = 1",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let (st_locked, _, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/v1/recipients/{ana}/items/{letter_id}/copy"),
+        Some(&cookie),
+        Some(&csrf),
+        Some(json!({ "target_recipient_ids": [clara] })),
+    )
+    .await;
+    assert_eq!(st_locked, StatusCode::LOCKED);
+
+    // Unlock switch, delete both recipients -> orphaned group cleaned up
+    sqlx::query("UPDATE switch_state SET state = 'DRAFT', locked_at = NULL WHERE id = 1")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let _ = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/recipients/{ana}"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    let _ = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/recipients/{bob}"),
+        Some(&cookie),
+        Some(&csrf),
+        None,
+    )
+    .await;
+    let g2_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shared_groups WHERE id = ?")
+        .bind(&g2_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(g2_left, 0);
+
+    // Final FK check
+    let fk_final: Vec<sqlx::sqlite::SqliteRow> = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+    assert!(fk_final.is_empty());
+}

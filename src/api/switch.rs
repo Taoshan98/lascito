@@ -38,6 +38,15 @@ pub async fn get_switch(State(state): State<AppState>, jar: CookieJar) -> AppRes
     let tg_enabled: i64 = sqlx::query_scalar("SELECT enabled FROM telegram_config WHERE id = 1")
         .fetch_one(&state.pool)
         .await?;
+    let pending_shared_updates: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM shared_group_assignments a
+         JOIN shared_groups g ON g.id = a.shared_group_id
+         JOIN recipients r ON r.id = a.recipient_id
+         WHERE r.status NOT IN ('delivered', 'disabled')
+           AND (a.synced_revision < g.current_revision OR a.item_id IS NULL)",
+    )
+    .fetch_one(&state.pool)
+    .await?;
     let last_health = sqlx::query(
         "SELECT ok, latency_ms, error_message, checked_at FROM smtp_health_log ORDER BY id DESC LIMIT 1",
     )
@@ -61,6 +70,7 @@ pub async fn get_switch(State(state): State<AppState>, jar: CookieJar) -> AppRes
             "heartbeat_clients_enabled": hb_count,
             "smtp_enabled": smtp_enabled != 0,
             "telegram_enabled": tg_enabled != 0,
+            "pending_shared_updates": pending_shared_updates,
             "smtp_last_health": last_health,
         },
         "server_time_utc": now_utc(),

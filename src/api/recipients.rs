@@ -26,7 +26,12 @@ pub async fn list(State(state): State<AppState>, jar: CookieJar) -> AppResult<Js
         "SELECT r.id, r.name, r.email, r.locale, r.security_tier, r.delivery_mode,
                 r.delivery_delay_days, r.status, r.deliver_after_at, r.delivered_at,
                 r.key_envelope_json, r.created_at, r.updated_at,
-                (SELECT COUNT(*) FROM envelope_items e WHERE e.recipient_id = r.id) AS item_count
+                (SELECT COUNT(*) FROM envelope_items e WHERE e.recipient_id = r.id) AS item_count,
+                (SELECT COUNT(*) FROM shared_group_assignments a
+                 JOIN shared_groups g ON g.id = a.shared_group_id
+                 WHERE a.recipient_id = r.id
+                   AND r.status NOT IN ('delivered', 'disabled')
+                   AND (a.synced_revision < g.current_revision OR a.item_id IS NULL)) AS pending_shared_count
          FROM recipients r ORDER BY r.created_at ASC",
     )
     .fetch_all(&state.pool)
@@ -49,6 +54,7 @@ pub async fn list(State(state): State<AppState>, jar: CookieJar) -> AppResult<Js
                 "deliver_after_at": r.get::<Option<i64>, _>("deliver_after_at"),
                 "delivered_at": r.get::<Option<i64>, _>("delivered_at"),
                 "item_count": r.get::<i64, _>("item_count"),
+                "pending_shared_count": r.get::<i64, _>("pending_shared_count"),
                 "has_pin": env_val.get("pin_hash").and_then(|v| v.as_str()).is_some(),
                 "has_xwing_pubkey": env_val.get("public_key").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false),
                 "has_wrapped_dek": env_val.get("wrapped_dek").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false),
@@ -356,9 +362,13 @@ pub async fn get_one(
     let item_rows = sqlx::query(
         "SELECT e.id, e.item_type, e.sort_order, e.title_enc, e.payload_enc, e.blob_id,
                 e.include_in_email, e.is_client_encrypted, e.created_at, e.updated_at,
-                b.content_type, b.plaintext_size, b.encrypted_size, b.original_name_enc
+                b.content_type, b.plaintext_size, b.encrypted_size, b.original_name_enc,
+                a.shared_group_id, a.synced_revision,
+                g.current_revision, g.show_co_recipients
          FROM envelope_items e
          LEFT JOIN blobs b ON b.id = e.blob_id
+         LEFT JOIN shared_group_assignments a ON a.item_id = e.id AND a.recipient_id = e.recipient_id
+         LEFT JOIN shared_groups g ON g.id = a.shared_group_id
          WHERE e.recipient_id = ?
          ORDER BY e.sort_order ASC, e.created_at ASC",
     )
@@ -366,12 +376,52 @@ pub async fn get_one(
     .fetch_all(&state.pool)
     .await?;
 
+    let mut group_counts: std::collections::HashMap<String, (i64, i64)> =
+        std::collections::HashMap::new();
+    let sg_stats = sqlx::query(
+        "SELECT a.shared_group_id,
+                COUNT(*) AS member_count,
+                SUM(CASE WHEN r.status NOT IN ('delivered', 'disabled')
+                              AND (a.synced_revision < g.current_revision OR a.item_id IS NULL)
+                         THEN 1 ELSE 0 END) AS pending_count
+         FROM shared_group_assignments a
+         JOIN shared_groups g ON g.id = a.shared_group_id
+         JOIN recipients r ON r.id = a.recipient_id
+         GROUP BY a.shared_group_id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    for sr in sg_stats {
+        group_counts.insert(
+            sr.get::<String, _>("shared_group_id"),
+            (
+                sr.get::<i64, _>("member_count"),
+                sr.get::<Option<i64>, _>("pending_count").unwrap_or(0),
+            ),
+        );
+    }
+
     let mut items = Vec::with_capacity(item_rows.len());
     for ir in item_rows {
         let iid: String = ir.get("id");
         let title_enc: String = ir.get("title_enc");
         let payload_enc: String = ir.get("payload_enc");
         let is_cli: i64 = ir.get("is_client_encrypted");
+        let shared_group = ir.get::<Option<String>, _>("shared_group_id").map(|gid| {
+            let synced_rev = ir.get::<Option<i64>, _>("synced_revision").unwrap_or(0);
+            let current_rev = ir.get::<Option<i64>, _>("current_revision").unwrap_or(1);
+            let show_co = ir.get::<Option<i64>, _>("show_co_recipients").unwrap_or(0) != 0;
+            let (member_count, pending_count) = group_counts.get(&gid).copied().unwrap_or((1, 0));
+            json!({
+                "id": gid,
+                "synced_revision": synced_rev,
+                "current_revision": current_rev,
+                "show_co_recipients": show_co,
+                "member_count": member_count,
+                "pending_count": pending_count,
+                "pending": synced_rev < current_rev,
+            })
+        });
 
         let (title, payload): (Value, Value) = if let Some(ref dek) = editor_dek {
             if is_cli == 0 {
@@ -404,6 +454,7 @@ pub async fn get_one(
             "encrypted_size": ir.get::<Option<i64>, _>("encrypted_size"),
             "include_in_email": ir.get::<i64, _>("include_in_email") != 0,
             "is_client_encrypted": is_cli != 0,
+            "shared_group": shared_group,
             "created_at": ir.get::<i64, _>("created_at"),
             "updated_at": ir.get::<i64, _>("updated_at"),
         }));
@@ -625,6 +676,16 @@ pub async fn remove(
         .bind(&id)
         .execute(&state.pool)
         .await?;
+
+    // Clean up any shared_groups left without assignments after cascade delete.
+    let _ = sqlx::query(
+        "DELETE FROM shared_groups
+         WHERE NOT EXISTS (
+             SELECT 1 FROM shared_group_assignments a WHERE a.shared_group_id = shared_groups.id
+         )",
+    )
+    .execute(&state.pool)
+    .await;
 
     for (bid, sk) in blob_keys {
         let _ = state.store.delete(&sk).await;
@@ -1021,6 +1082,7 @@ pub async fn upload_media(
     let mut title: Option<String> = None;
     let mut payload_override: Option<String> = None;
     let mut item_id: Option<String> = None;
+    let mut replace_item_id: Option<String> = None;
     let mut client_encrypted = false;
     let mut split_part_b: Option<String> = headers
         .get("x-part-b")
@@ -1120,6 +1182,22 @@ pub async fn upload_media(
                     item_id = Some(s);
                 }
             }
+            Some("replace_item_id") => {
+                if stored_blob.is_some() {
+                    return Err(AppError::bad_request(
+                        "replace_item_id field must precede file field",
+                    ));
+                }
+                let s = field.text().await.unwrap_or_default();
+                if !s.is_empty()
+                    && s.len() <= 64
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    replace_item_id = Some(s.clone());
+                    item_id = Some(s);
+                }
+            }
             Some("content_type") => {
                 let s = field.text().await.unwrap_or_default();
                 if !s.is_empty() {
@@ -1184,7 +1262,8 @@ pub async fn upload_media(
         (t_enc, p_enc, Some(n_enc), 0)
     };
 
-    let db_res: Result<(), sqlx::Error> = async {
+    let mut old_blob_to_delete: Option<(String, String)> = None;
+    let db_res: Result<(), AppError> = async {
         sqlx::query(
             "INSERT INTO blobs
              (id, storage_backend, storage_key, original_name_enc, content_type, plaintext_size, encrypted_size, sha256_cipher, is_client_encrypted, created_at)
@@ -1202,36 +1281,121 @@ pub async fn upload_media(
         .execute(&state.pool)
         .await?;
 
-        let sort_order: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM envelope_items WHERE recipient_id = ?",
-        )
-        .bind(&recipient_id)
-        .fetch_one(&state.pool)
-        .await?;
+        if let Some(ref rep_id) = replace_item_id {
+            let rec_status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM recipients WHERE id = ?")
+                    .bind(&recipient_id)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            if rec_status.as_deref() == Some("delivered") {
+                return Err(AppError::conflict(
+                    "cannot replace media for a delivered recipient",
+                ));
+            }
+            let existing = sqlx::query(
+                "SELECT e.blob_id, b.storage_key
+                 FROM envelope_items e
+                 LEFT JOIN blobs b ON b.id = e.blob_id
+                 WHERE e.id = ? AND e.recipient_id = ?",
+            )
+            .bind(rep_id)
+            .bind(&recipient_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some(ex) = existing {
+                if let (Some(obid), Some(osk)) = (
+                    ex.get::<Option<String>, _>("blob_id"),
+                    ex.get::<Option<String>, _>("storage_key"),
+                ) {
+                    old_blob_to_delete = Some((obid, osk));
+                }
+                sqlx::query(
+                    "UPDATE envelope_items
+                     SET title_enc = ?, payload_enc = ?, blob_id = ?, include_in_email = 0, is_client_encrypted = ?, updated_at = ?
+                     WHERE id = ? AND recipient_id = ?",
+                )
+                .bind(title_enc)
+                .bind(payload_enc)
+                .bind(&blob_id)
+                .bind(is_cli)
+                .bind(now)
+                .bind(rep_id)
+                .bind(&recipient_id)
+                .execute(&state.pool)
+                .await?;
+            } else {
+                let sort_order: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM envelope_items WHERE recipient_id = ?",
+                )
+                .bind(&recipient_id)
+                .fetch_one(&state.pool)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO envelope_items
+                     (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
+                     VALUES (?, ?, 'managed_media', ?, ?, ?, ?, 0, ?, ?, ?)",
+                )
+                .bind(&item_id)
+                .bind(&recipient_id)
+                .bind(sort_order)
+                .bind(title_enc)
+                .bind(payload_enc)
+                .bind(&blob_id)
+                .bind(is_cli)
+                .bind(now)
+                .bind(now)
+                .execute(&state.pool)
+                .await?;
+            }
+        } else {
+            let sort_order: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM envelope_items WHERE recipient_id = ?",
+            )
+            .bind(&recipient_id)
+            .fetch_one(&state.pool)
+            .await?;
 
-        sqlx::query(
-            "INSERT INTO envelope_items
-             (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
-             VALUES (?, ?, 'managed_media', ?, ?, ?, ?, 0, ?, ?, ?)",
-        )
-        .bind(&item_id)
-        .bind(&recipient_id)
-        .bind(sort_order)
-        .bind(title_enc)
-        .bind(payload_enc)
-        .bind(&blob_id)
-        .bind(is_cli)
-        .bind(now)
-        .bind(now)
-        .execute(&state.pool)
-        .await?;
+            sqlx::query(
+                "INSERT INTO envelope_items
+                 (id, recipient_id, item_type, sort_order, title_enc, payload_enc, blob_id, include_in_email, is_client_encrypted, created_at, updated_at)
+                 VALUES (?, ?, 'managed_media', ?, ?, ?, ?, 0, ?, ?, ?)",
+            )
+            .bind(&item_id)
+            .bind(&recipient_id)
+            .bind(sort_order)
+            .bind(title_enc)
+            .bind(payload_enc)
+            .bind(&blob_id)
+            .bind(is_cli)
+            .bind(now)
+            .bind(now)
+            .execute(&state.pool)
+            .await?;
+        }
         Ok(())
     }
     .await;
 
     if let Err(e) = db_res {
         let _ = state.store.delete(&stored.storage_key).await;
-        return Err(AppError::from(e));
+        let _ = sqlx::query("DELETE FROM blobs WHERE id = ?")
+            .bind(&blob_id)
+            .execute(&state.pool)
+            .await;
+        return Err(e);
+    }
+
+    if let Some((obid, osk)) = old_blob_to_delete {
+        let _ = state.store.delete(&osk).await;
+        crate::storage::s3::spawn_delete_mirrored_blob(
+            state.pool.clone(),
+            state.master_key.clone(),
+            osk,
+        );
+        let _ = sqlx::query("DELETE FROM blobs WHERE id = ?")
+            .bind(obid)
+            .execute(&state.pool)
+            .await;
     }
 
     crate::storage::s3::spawn_mirror_blob(
@@ -1249,6 +1413,129 @@ pub async fn upload_media(
         "plaintext_size": stored.plaintext_size,
         "encrypted_size": stored.encrypted_size,
     })))
+}
+
+/// Admin-only streaming blob download for client-side cross-tier copy & sync.
+/// For Tier 1 (and Tier 2 with valid `X-Part-B` header), streams decrypted plaintext bytes.
+/// For client-encrypted blobs (Tier 3a/3b/4), streams the raw `LSCT` v1 ciphertext.
+pub async fn download_item_blob(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path((recipient_id, item_id)): Path<(String, String)>,
+) -> AppResult<axum::response::Response> {
+    use axum::body::Body;
+    use axum::http::{header, HeaderValue, StatusCode};
+    use axum::response::Response;
+
+    let _sess = require_session(&state, &jar).await?;
+    let row = sqlx::query(
+        "SELECT r.security_tier, r.key_envelope_json, r.split_part_a_enc,
+                e.is_client_encrypted, b.storage_key, b.content_type, b.plaintext_size, b.encrypted_size
+         FROM envelope_items e
+         JOIN recipients r ON r.id = e.recipient_id
+         JOIN blobs b ON b.id = e.blob_id
+         WHERE e.id = ? AND e.recipient_id = ?",
+    )
+    .bind(&item_id)
+    .bind(&recipient_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::not_found("media item not found"))?;
+
+    let tier = SecurityTier::parse(&row.get::<String, _>("security_tier"))?;
+    let env: KeyEnvelope = serde_json::from_str(&row.get::<String, _>("key_envelope_json"))
+        .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+    let is_cli = row.get::<i64, _>("is_client_encrypted") != 0;
+    let storage_key: String = row.get("storage_key");
+    let content_type: String = row.get("content_type");
+    let plaintext_size = row.get::<i64, _>("plaintext_size") as u64;
+    let encrypted_size = row.get::<i64, _>("encrypted_size") as u64;
+
+    if is_cli {
+        let (tx, rx) = tokio::io::duplex(128 * 1024);
+        let store = state.store.clone();
+        let sk = storage_key.clone();
+        tokio::spawn(async move {
+            let mut w = tx;
+            let _ = store
+                .stream_raw_range_to(&sk, 0, encrypted_size, &mut w)
+                .await;
+        });
+        let stream = tokio_util::io::ReaderStream::new(rx);
+        let mut resp = Response::new(Body::from_stream(stream));
+        *resp.status_mut() = StatusCode::OK;
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        resp.headers_mut().insert(
+            "x-lascito-client-encrypted",
+            HeaderValue::from_static("true"),
+        );
+        return Ok(resp);
+    }
+
+    let dek = match tier {
+        SecurityTier::SilentLink => unwrap_dek_tier1(&state.master_key, &recipient_id, &env)?,
+        SecurityTier::SplitChannel => {
+            let part_a_enc: String = row
+                .get::<Option<String>, _>("split_part_a_enc")
+                .ok_or_else(|| AppError::bad_request("missing split_part_a"))?;
+            let part_a_b64 = String::from_utf8(decrypt_db_field(
+                &state.master_key,
+                &format!("recipient:split_a:{}", recipient_id),
+                &part_a_enc,
+            )?)
+            .map_err(|e| AppError::internal(anyhow::Error::new(e)))?;
+            let pb = headers
+                .get("x-part-b")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::forbidden("split_part_b required to read Tier 2 media"))?;
+            crate::crypto::envelope::unwrap_dek_tier2(
+                &crate::crypto::b64url_decode(&part_a_b64)?,
+                &crate::crypto::b64url_decode(pb)?,
+                &recipient_id,
+                &env,
+            )
+            .map_err(|_| AppError::forbidden("invalid split_part_b"))?
+        }
+        _ => return Err(AppError::bad_request("item must be decrypted client-side")),
+    };
+
+    let (tx, rx) = tokio::io::duplex(128 * 1024);
+    let store = state.store.clone();
+    let rec_id = recipient_id.clone();
+    let iid = item_id.clone();
+    tokio::spawn(async move {
+        let mut w = tx;
+        if plaintext_size > 0 {
+            let _ = store
+                .stream_decrypted_range_to(
+                    &storage_key,
+                    &dek,
+                    &rec_id,
+                    &iid,
+                    0,
+                    plaintext_size - 1,
+                    &mut w,
+                )
+                .await;
+        }
+    });
+    let stream = tokio_util::io::ReaderStream::new(rx);
+    let mut resp = Response::new(Body::from_stream(stream));
+    *resp.status_mut() = StatusCode::OK;
+    if let Ok(hv) = HeaderValue::from_str(&content_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, hv);
+    }
+    resp.headers_mut().insert(
+        "x-lascito-client-encrypted",
+        HeaderValue::from_static("false"),
+    );
+    Ok(resp)
 }
 
 /// Generates a one-time invite link for Tier 3 Post-Quantum Hybrid `X-Wing` (`ML-KEM-768 + X25519`).

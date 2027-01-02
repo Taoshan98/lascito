@@ -670,6 +670,112 @@ impl LocalEncryptedFsStore {
         }
     }
 
+    /// Streams an existing `LSCT` v1 blob, decrypting each chunk under `(src_dek, src_recipient_id, src_item_id)`
+    /// and re-encrypting it on the fly into an independent blob with a fresh `storage_key`, fresh `nonce_prefix`,
+    /// and destination AAD `(dst_recipient_id, dst_item_id)` in constant RAM.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reencrypt_stream_blob(
+        &self,
+        src_storage_key: &str,
+        src_dek: &SecretKey,
+        src_recipient_id: &str,
+        src_item_id: &str,
+        dst_dek: &SecretKey,
+        dst_recipient_id: &str,
+        dst_item_id: &str,
+    ) -> Result<StoredBlob> {
+        let src_path = self.resolve_key(src_storage_key)?;
+        let dst_storage_key = Uuid::new_v4().to_string();
+        let dst_target = self.resolve_key(&dst_storage_key)?;
+        let dst_tmp = self.temp_path(&dst_storage_key);
+
+        let res: Result<StoredBlob> = async {
+            let mut src_file = File::open(&src_path).await?;
+            let mut hdr_buf = [0u8; HEADER_LEN];
+            src_file.read_exact(&mut hdr_buf).await?;
+            let src_hdr = parse_header(&hdr_buf)?;
+
+            let dst_nonce_prefix = random_bytes::<16>();
+            let dst_hdr = H {
+                version: VERSION,
+                nonce_prefix: dst_nonce_prefix,
+                chunk_size: src_hdr.chunk_size,
+                plaintext_size: src_hdr.plaintext_size,
+            };
+
+            let src_item_key = derive_item_key(
+                src_dek,
+                &src_hdr.nonce_prefix,
+                src_recipient_id,
+                src_item_id,
+            )?;
+            let src_cipher = XChaCha20Poly1305::new(src_item_key.as_bytes().into());
+
+            let dst_item_key =
+                derive_item_key(dst_dek, &dst_nonce_prefix, dst_recipient_id, dst_item_id)?;
+            let dst_cipher = XChaCha20Poly1305::new(dst_item_key.as_bytes().into());
+
+            let mut dst_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dst_tmp)
+                .await?;
+
+            let mut hasher = Sha256::new();
+            let dst_hdr_bytes = dst_hdr.encode();
+            dst_file.write_all(&dst_hdr_bytes).await?;
+            hasher.update(dst_hdr_bytes);
+            let mut enc_size = HEADER_LEN as u64;
+
+            let chunk_count = src_hdr.chunk_count();
+            let mut ct_in = Vec::with_capacity(src_hdr.chunk_size as usize + TAG_LEN);
+            for i in 0..chunk_count {
+                let pt_len = src_hdr.chunk_plaintext_len(i);
+                let is_final = i + 1 == chunk_count;
+                ct_in.resize(pt_len + TAG_LEN, 0u8);
+                src_file.read_exact(&mut ct_in).await?;
+                let pt = decrypt_chunk(
+                    &src_cipher,
+                    &src_hdr.nonce_prefix,
+                    src_recipient_id,
+                    src_item_id,
+                    i,
+                    is_final,
+                    &ct_in,
+                )?;
+                let ct_out = encrypt_chunk(
+                    &dst_cipher,
+                    &dst_nonce_prefix,
+                    dst_recipient_id,
+                    dst_item_id,
+                    i,
+                    is_final,
+                    &pt,
+                )?;
+                dst_file.write_all(&ct_out).await?;
+                hasher.update(&ct_out);
+                enc_size += ct_out.len() as u64;
+            }
+
+            dst_file.sync_all().await?;
+            drop(dst_file);
+            fs::rename(&dst_tmp, &dst_target).await?;
+
+            Ok(StoredBlob {
+                storage_key: dst_storage_key,
+                plaintext_size: src_hdr.plaintext_size,
+                encrypted_size: enc_size,
+                sha256_cipher: hex::encode(hasher.finalize()),
+            })
+        }
+        .await;
+
+        if res.is_err() {
+            let _ = fs::remove_file(&dst_tmp).await;
+        }
+        res
+    }
+
     pub async fn exists(&self, storage_key: &str) -> bool {
         self.resolve_key(storage_key)
             .map(|p| p.exists())
@@ -870,6 +976,64 @@ mod tests {
             .await
             .is_err());
 
+        assert_eq!(count_tmp_files(tmp.path()), 0);
+    }
+
+    #[tokio::test]
+    async fn reencrypt_stream_blob_isolates_keys_and_aad() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LocalEncryptedFsStore::new(tmp.path().to_path_buf());
+        store.ensure_root().unwrap();
+
+        let src_dek = SecretKey::generate();
+        let dst_dek = SecretKey::generate();
+        for size in [0usize, 1, 65_536, 150_000] {
+            let pt: Vec<u8> = (0..size)
+                .map(|i| (i.wrapping_mul(31) & 0xFF) as u8)
+                .collect();
+            let src_blob = store
+                .put_encrypted_bytes(&src_dek, "rec-a", "item-a", &pt)
+                .await
+                .unwrap();
+
+            let dst_blob = store
+                .reencrypt_stream_blob(
+                    &src_blob.storage_key,
+                    &src_dek,
+                    "rec-a",
+                    "item-a",
+                    &dst_dek,
+                    "rec-b",
+                    "item-b",
+                )
+                .await
+                .unwrap();
+
+            assert_ne!(src_blob.storage_key, dst_blob.storage_key);
+            assert_eq!(dst_blob.plaintext_size, src_blob.plaintext_size);
+            assert_eq!(dst_blob.encrypted_size, src_blob.encrypted_size);
+
+            let src_raw = std::fs::read(tmp.path().join(&src_blob.storage_key)).unwrap();
+            let dst_raw = std::fs::read(tmp.path().join(&dst_blob.storage_key)).unwrap();
+            assert_ne!(src_raw, dst_raw);
+
+            // Decrypts cleanly under destination key + AAD
+            let dec = store
+                .read_decrypted_all(&dst_blob.storage_key, &dst_dek, "rec-b", "item-b")
+                .await
+                .unwrap();
+            assert_eq!(dec, pt);
+
+            // Fails under source key or source AAD
+            assert!(store
+                .read_decrypted_all(&dst_blob.storage_key, &src_dek, "rec-a", "item-a")
+                .await
+                .is_err());
+            assert!(store
+                .read_decrypted_all(&dst_blob.storage_key, &dst_dek, "rec-a", "item-b")
+                .await
+                .is_err());
+        }
         assert_eq!(count_tmp_files(tmp.path()), 0);
     }
 }
