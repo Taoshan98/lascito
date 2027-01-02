@@ -47,7 +47,17 @@
   let newName = $state('');
   let newKind = $state<'active_human' | 'passive_automation'>('passive_automation');
   let issuedToken = $state('');
-  let snippetTab = $state<'ha' | 'curl' | 'ios'>('ha');
+  type SnippetTab = 'ha' | 'curl' | 'ios' | 'linux' | 'windows' | 'macos' | 'android';
+  const snippetTabs: ReadonlyArray<{ id: SnippetTab; label: string }> = [
+    { id: 'ha', label: 'Home Assistant' },
+    { id: 'curl', label: 'curl' },
+    { id: 'ios', label: 'iOS Shortcuts' },
+    { id: 'linux', label: 'Linux (systemd)' },
+    { id: 'windows', label: 'Windows' },
+    { id: 'macos', label: 'macOS' },
+    { id: 'android', label: 'Android' },
+  ];
+  let snippetTab = $state<SnippetTab>('ha');
   let addDialog: HTMLDialogElement | undefined = $state();
   let tokenDialog: HTMLDialogElement | undefined = $state();
   let error = $state('');
@@ -133,7 +143,146 @@
     }),
   );
 
-  let activeSnippet = $derived(snippetTab === 'ha' ? snippetHa : snippetTab === 'curl' ? snippetCurl : snippetIos);
+  let snippetLinux = $derived(`# 1. Store token safely (mode 600, hidden input so it never enters shell history)
+install -d -m 700 ~/.config/lascito
+read -rs -p 'Lascito token: ' TOKEN && echo
+printf '%s\\n' "$TOKEN" > ~/.config/lascito/token
+unset TOKEN
+chmod 600 ~/.config/lascito/token
+
+# 2. ~/.local/bin/lascito-ping.sh (chmod +x)
+cat <<'EOF' > ~/.local/bin/lascito-ping.sh
+#!/usr/bin/env bash
+set -euo pipefail
+TOKEN="$(cat "$HOME/.config/lascito/token")"
+for i in 1 2 3 4 5; do
+  printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | \\
+    curl -fsS --max-time 10 -X POST --config - "${origin}/api/v1/heartbeat" && exit 0
+  sleep 5
+done
+EOF
+chmod +x ~/.local/bin/lascito-ping.sh
+
+# 3. ~/.config/systemd/user/lascito-ping.service
+cat <<'EOF' > ~/.config/systemd/user/lascito-ping.service
+[Unit]
+Description=Lascito device check-in
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/lascito-ping.sh
+
+[Install]
+WantedBy=default.target
+EOF
+
+systemctl --user daemon-reload && systemctl --user enable --now lascito-ping.service
+
+# Optional: GNOME screen-unlock listener with 12h cooldown (private state dir + flock)
+# STATE_DIR="\${XDG_STATE_HOME:-\$HOME/.local/state}/lascito"
+# install -d -m 700 "$STATE_DIR"
+# gdbus monitor --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver | while read -r line; do
+#   [[ "$line" == *"ActiveChanged (false"* ]] || continue
+#   flock -n "$STATE_DIR/ping.lock" bash -c '
+#     TS="'"$STATE_DIR"'/ping.last"; NOW=$(date +%s); LAST=$(cat "$TS" 2>/dev/null || echo 0)
+#     (( NOW - LAST >= 43200 )) && ~/.local/bin/lascito-ping.sh && echo "$NOW" > "$TS"
+#   '
+# done`);
+
+  let snippetWindows = $derived(`# 1. Save token to a user-only file (PowerShell)
+$dir = "$env:APPDATA\\Lascito"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$tokFile = "$dir\\token"
+$sec = Read-Host -Prompt 'Lascito token' -AsSecureString
+$tok = [System.Net.NetworkCredential]::new('', $sec).Password
+Set-Content -NoNewline -Path $tokFile -Value $tok
+Remove-Variable sec, tok
+icacls $tokFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+
+# 2. Ping script: $dir\\ping.ps1
+$script = @'
+$tok = (Get-Content "$env:APPDATA\\Lascito\\token" -Raw).Trim()
+Invoke-RestMethod -Method Post -Uri "${origin}/api/v1/heartbeat" -Headers @{ Authorization = "Bearer $tok" } -TimeoutSec 10
+'@
+Set-Content -Path "$dir\\ping.ps1" -Value $script
+
+# 3. Task Scheduler -> Create Task -> Triggers: At log on & On workstation unlock
+#    Action: powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%APPDATA%\\Lascito\\ping.ps1"`);
+
+  let snippetMacos = $derived(`# 1. Store token safely (mode 600, hidden input so it never enters shell history)
+mkdir -p ~/.config/lascito && chmod 700 ~/.config/lascito
+read -rs TOKEN && echo
+printf '%s\\n' "$TOKEN" > ~/.config/lascito/token
+unset TOKEN
+chmod 600 ~/.config/lascito/token
+
+# 2. ~/Library/LaunchAgents/io.lascito.ping.plist
+cat <<'EOF' > ~/Library/LaunchAgents/io.lascito.ping.plist
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>io.lascito.ping</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/sh</string><string>-c</string>
+    <string>printf 'header = "Authorization: Bearer %s"\n' "$(cat "$HOME/.config/lascito/token")" | /usr/bin/curl -fsS --max-time 10 -X POST --config - "${origin}/api/v1/heartbeat"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>43200</integer>
+</dict></plist>
+EOF
+launchctl load ~/Library/LaunchAgents/io.lascito.ping.plist`);
+
+  let snippetAndroid = $derived(
+    tf(locale, 'androidMacroSteps', {
+      url: `${origin}/api/v1/heartbeat`,
+      token: issuedToken,
+    }),
+  );
+
+  let activeSnippet = $derived.by(() => {
+    switch (snippetTab) {
+      case 'ha':
+        return snippetHa;
+      case 'curl':
+        return snippetCurl;
+      case 'ios':
+        return snippetIos;
+      case 'linux':
+        return snippetLinux;
+      case 'windows':
+        return snippetWindows;
+      case 'macos':
+        return snippetMacos;
+      case 'android':
+        return snippetAndroid;
+    }
+  });
+
+  function selectSnippetTab(id: SnippetTab) {
+    snippetTab = id;
+    if (typeof document !== 'undefined') {
+      document
+        .getElementById(`hb-snip-tab-${id}`)
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+
+  function handleSnippetKeydown(e: KeyboardEvent, id: SnippetTab) {
+    const idx = snippetTabs.findIndex((x) => x.id === id);
+    if (idx < 0) return;
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % snippetTabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + snippetTabs.length) % snippetTabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = snippetTabs.length - 1;
+    if (nextIdx >= 0) {
+      e.preventDefault();
+      const next = snippetTabs[nextIdx].id;
+      selectSnippetTab(next);
+      document.getElementById(`hb-snip-tab-${next}`)?.focus();
+    }
+  }
 
   let activeCount = $derived(clients.filter((c) => c.enabled).length);
   let lastSignalTs = $derived.by(() => {
@@ -453,8 +602,9 @@
             onclick={() => (newKind = 'passive_automation')}
           >
             <Laptop size={18} strokeWidth={1.8} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
-            <span class="min-w-0 space-y-0.5">
+            <span class="min-w-0 space-y-1 text-left">
               <span class="block text-sm font-semibold">{t(locale, 'hbPassive')}</span>
+              <span class="block text-xs leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'hbPassiveDesc')}</span>
             </span>
           </button>
 
@@ -466,11 +616,21 @@
             onclick={() => (newKind = 'active_human')}
           >
             <Smartphone size={18} strokeWidth={1.8} class="mt-0.5 shrink-0" style="color: var(--accent)" aria-hidden="true" />
-            <span class="min-w-0 space-y-0.5">
+            <span class="min-w-0 space-y-1 text-left">
               <span class="block text-sm font-semibold">{t(locale, 'hbActive')}</span>
+              <span class="block text-xs leading-relaxed" style="color: var(--ink-muted)">{t(locale, 'hbActiveDesc')}</span>
             </span>
           </button>
         </div>
+
+        {#if newKind === 'active_human'}
+          <p
+            class="text-xs leading-relaxed rounded-xl px-3.5 py-2.5"
+            style="background-color: var(--warn-soft); color: var(--warn); border: 1px solid color-mix(in oklab, var(--warn) 22%, transparent)"
+          >
+            {t(locale, 'hbActiveSecurityNote')}
+          </p>
+        {/if}
       </fieldset>
     </div>
 
@@ -514,22 +674,36 @@
         </div>
       </div>
 
-      <div class="space-y-2.5 min-w-0">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="seg-toggle" role="group" aria-label="Setup examples">
-            <button type="button" class="seg-btn" aria-pressed={snippetTab === 'ha'} onclick={() => (snippetTab = 'ha')}>
-              Home Assistant
-            </button>
-            <button type="button" class="seg-btn" aria-pressed={snippetTab === 'curl'} onclick={() => (snippetTab = 'curl')}>
-              curl
-            </button>
-            <button type="button" class="seg-btn" aria-pressed={snippetTab === 'ios'} onclick={() => (snippetTab = 'ios')}>
-              iOS Shortcuts
-            </button>
+      <div class="space-y-3 min-w-0">
+        <div class="flex items-center justify-between gap-2 min-w-0">
+          <div
+            role="tablist"
+            aria-label="Setup examples"
+            class="subtabs flex-1 min-w-0 overflow-x-auto flex-nowrap border-b"
+            style="border-color: var(--border); scrollbar-width: none;"
+          >
+            {#each snippetTabs as tab}
+              <button
+                type="button"
+                role="tab"
+                id="hb-snip-tab-{tab.id}"
+                class="subtab-btn whitespace-nowrap shrink-0"
+                aria-selected={snippetTab === tab.id}
+                tabindex={snippetTab === tab.id ? 0 : -1}
+                onclick={() => selectSnippetTab(tab.id)}
+                onkeydown={(e) => handleSnippetKeydown(e, tab.id)}
+              >
+                {tab.label}
+              </button>
+            {/each}
           </div>
-          <CopyButton text={activeSnippet} {locale} />
+          <div class="shrink-0">
+            <CopyButton text={activeSnippet} {locale} />
+          </div>
         </div>
-        <pre class="code-block">{activeSnippet}</pre>
+        <div role="tabpanel" aria-labelledby="hb-snip-tab-{snippetTab}" tabindex="0">
+          <pre class="code-block max-h-[22rem] overflow-auto">{activeSnippet}</pre>
+        </div>
       </div>
     </div>
   </div>
