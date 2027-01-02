@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { ArrowLeft, LayoutTemplate, Lock, Save, X } from '@lucide/svelte';
+  import { ArrowLeft, LayoutTemplate, Lock, Save, Share2, X } from '@lucide/svelte';
   import AlertBanner from '../components/AlertBanner.svelte';
   import MarkdownEditor from '../components/MarkdownEditor.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
+  import ShareItemModal from '../components/ShareItemModal.svelte';
   import Skeleton from '../components/Skeleton.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import { apiFetch } from '../lib/api';
@@ -30,6 +31,16 @@
     type ShamirThresholdEnvelope,
   } from '../lib/shamir';
   import { getEnvelopeTemplates, type EnvelopeTemplate } from '../lib/templates';
+  import {
+    applyCoRecipientsToPayload,
+    buildCoRecipientNames,
+    classifyRecipientForWrite,
+    isWriteReady,
+    upsertItemForRecipient,
+    type SharedGroupMeta,
+    type SharedGroupView,
+    type SharingRecipientSummary,
+  } from '../lib/sharing';
   import { toast } from '../lib/toast';
 
   let {
@@ -53,11 +64,14 @@
     payload: Record<string, unknown> | string;
     include_in_email?: boolean;
     is_client_encrypted: boolean;
+    shared_group?: SharedGroupMeta | null;
   }
 
   interface RecipientDetail {
     id: string;
     name: string;
+    email?: string;
+    status: string;
     security_tier: string;
     tier2_unlocked?: boolean;
     key_envelope: Record<string, unknown>;
@@ -65,6 +79,8 @@
 
   let rec = $state<RecipientDetail | null>(null);
   let items = $state<Item[]>([]);
+  let sharedGroup = $state<SharedGroupView | null>(null);
+  let shareModal: { open: (r: SharingRecipientSummary, item: { id: string; item_type: 'letter' | 'managed_media' | 'external_ref'; title: string; payload?: Record<string, unknown> | string; include_in_email?: boolean; is_client_encrypted?: boolean; shared_group?: SharedGroupMeta | null }) => Promise<void> } | undefined = $state();
   let loading = $state(true);
   let error = $state('');
   let saving = $state(false);
@@ -166,12 +182,20 @@
         headers['X-Part-B'] = cachedPartB;
         if (!splitPartB) splitPartB = cachedPartB;
       }
-      const res = await apiFetch<{ recipient: RecipientDetail; items: Item[] }>(
-        `/recipients/${recipientId}`,
-        { headers },
-      );
+      const [res, gRes] = await Promise.all([
+        apiFetch<{ recipient: RecipientDetail; items: Item[] }>(
+          `/recipients/${recipientId}`,
+          { headers },
+        ),
+        apiFetch<{ groups: SharedGroupView[] }>('/shared-groups'),
+      ]);
       rec = res.recipient;
       items = res.items;
+      sharedGroup = itemId
+        ? gRes.groups.find((g) =>
+            g.assignments.some((a) => a.recipient_id === recipientId && a.item_id === itemId),
+          ) ?? null
+        : null;
       tier2Unlocked = Boolean(res.recipient.tier2_unlocked);
       if (tier2Unlocked && cachedPartB) {
         setSessionPartB(res.recipient.id, cachedPartB);
@@ -339,7 +363,17 @@
     error = '';
     try {
       const targetId = itemId ?? crypto.randomUUID();
-      const payloadObj = { markdown };
+      const basePayload: Record<string, unknown> = { markdown };
+      const memberList = sharedGroup
+        ? sharedGroup.assignments.map((a) => ({ id: a.recipient_id, name: a.recipient_name }))
+        : [];
+      const payloadObj = sharedGroup
+        ? applyCoRecipientsToPayload(
+            basePayload,
+            sharedGroup.show_co_recipients,
+            buildCoRecipientNames(memberList, rec.id),
+          )
+        : basePayload;
       let outTitle: string = title.trim();
       let outPayload: unknown = payloadObj;
 
@@ -380,6 +414,59 @@
         });
       }
 
+      // If this letter belongs to a shared group, bump revision & sync ready siblings
+      if (sharedGroup) {
+        const nextRev = sharedGroup.current_revision + 1;
+        const upserts: Array<{ recipient_id: string; item_id: string | null; synced_revision: number }> = [
+          { recipient_id: rec.id, item_id: targetId, synced_revision: nextRev },
+        ];
+        const allRes = await apiFetch<{ recipients: SharingRecipientSummary[] }>('/recipients');
+        for (const a of sharedGroup.assignments) {
+          if (a.recipient_id === rec.id) continue;
+          const summary = allRes.recipients.find((r) => r.id === a.recipient_id);
+          if (!summary) continue;
+          const wState = classifyRecipientForWrite(summary);
+          if (wState === 'delivered' || wState === 'disabled') continue;
+          if (!isWriteReady(wState)) {
+            upserts.push({
+              recipient_id: a.recipient_id,
+              item_id: a.item_id,
+              synced_revision: a.synced_revision,
+            });
+            continue;
+          }
+          let fullTarget = summary;
+          if (summary.security_tier === 'e2ee_invite_xwing') {
+            const det = await apiFetch<{ recipient: SharingRecipientSummary }>(`/recipients/${summary.id}`);
+            fullTarget = det.recipient;
+          }
+          const siblingPayload = applyCoRecipientsToPayload(
+            basePayload,
+            sharedGroup.show_co_recipients,
+            buildCoRecipientNames(memberList, fullTarget.id),
+          );
+          const savedId = await upsertItemForRecipient(
+            fullTarget,
+            'letter',
+            title.trim(),
+            siblingPayload,
+            {
+              existingItemId: a.item_id,
+              includeInEmail: fullTarget.security_tier === 'silent_link' ? includeInEmail : false,
+            },
+          );
+          upserts.push({
+            recipient_id: a.recipient_id,
+            item_id: savedId,
+            synced_revision: nextRev,
+          });
+        }
+        await apiFetch(`/shared-groups/${sharedGroup.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ bump_revision: true, upsert_assignments: upserts }),
+        });
+      }
+
       savedTitle = title;
       savedMarkdown = markdown;
       savedIncludeInEmail = includeInEmail;
@@ -405,6 +492,28 @@
 
     {#if rec && !needsUnlock && !xwingCannotEdit}
       <div class="flex flex-wrap items-center gap-2">
+        {#if itemId}
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            onclick={() =>
+              rec &&
+              void shareModal?.open(rec, {
+                id: itemId,
+                item_type: 'letter',
+                title: title.trim(),
+                shared_group: items.find((x) => x.id === itemId)?.shared_group ?? null,
+              })}
+          >
+            <Share2 size={15} strokeWidth={1.85} aria-hidden="true" />
+            <span>
+              {sharedGroup && sharedGroup.assignments.length > 1
+                ? tf(locale, 'sharedWithBadge', { n: sharedGroup.assignments.length - 1 })
+                : t(locale, 'copyToBtn')}
+            </span>
+          </button>
+        {/if}
+
         <button type="button" class="btn btn-secondary btn-sm" onclick={() => templateDialog?.showModal()}>
           <LayoutTemplate size={15} strokeWidth={1.85} aria-hidden="true" />
           <span>{t(locale, 'useTemplateBtn')}</span>
@@ -615,3 +724,5 @@
     </button>
   </div>
 </dialog>
+
+<ShareItemModal bind:this={shareModal} {locale} onChanged={load} />

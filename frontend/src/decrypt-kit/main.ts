@@ -335,6 +335,16 @@ function showUnlockedResults() {
       card.appendChild(preview);
     }
 
+    if (Array.isArray(payload.co_recipients) && payload.co_recipients.length > 0) {
+      const co = document.createElement('p');
+      co.className = 'hint';
+      co.style.marginTop = '12px';
+      co.style.paddingTop = '10px';
+      co.style.borderTop = '1px solid var(--border)';
+      co.textContent = `Shared with: ${payload.co_recipients.map(String).join(', ')}`;
+      card.appendChild(co);
+    }
+
     list.appendChild(card);
   }
 }

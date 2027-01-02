@@ -663,6 +663,12 @@
                 </a>
               {/if}
             {/if}
+
+            {#if Array.isArray(payload.co_recipients) && payload.co_recipients.length > 0}
+              <p class="text-xs pt-3 border-t" style="border-color: var(--border); color: var(--ink-muted)">
+                {t(activeLocale, 'sharedCoRecipientsLabel')}: {payload.co_recipients.join(', ')}
+              </p>
+            {/if}
           </article>
         {/each}
       </div>

@@ -38,6 +38,7 @@
     delivery_delay_days: number;
     status: string;
     item_count: number;
+    pending_shared_count?: number;
     has_xwing_pubkey: boolean;
     has_wrapped_dek: boolean;
   }
@@ -269,6 +270,10 @@
     return tf(locale, days === 1 ? 'delayDaysOne' : 'delayDaysMany', { n: days });
   }
 
+  let totalPendingShared = $derived(
+    rows.reduce((acc, r) => acc + (r.pending_shared_count ?? 0), 0),
+  );
+
   let statusOptions = $derived(Array.from(new Set(rows.map((r) => r.status))).sort());
 
   let filteredRows = $derived.by(() => {
@@ -296,6 +301,20 @@
 
   {#if error}
     <AlertBanner kind="error" message={error} {locale} onDismiss={() => (error = '')} />
+  {/if}
+
+  {#if totalPendingShared > 0}
+    <div
+      class="card px-4 py-3 flex items-center gap-2.5 text-sm"
+      style="background-color: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 26%, transparent); color: var(--warn)"
+    >
+      <Share2 size={15} strokeWidth={1.9} class="shrink-0" aria-hidden="true" />
+      <span>
+        {totalPendingShared === 1
+          ? t(locale, 'sharePendingCountOne')
+          : tf(locale, 'sharePendingCountBanner', { n: totalPendingShared })}
+      </span>
+    </div>
   {/if}
 
   {#if rows.length === 0}
@@ -394,6 +413,12 @@
                     <Globe size={12} strokeWidth={1.8} aria-hidden="true" />
                     <span>{r.locale}</span>
                   </span>
+                  {#if (r.pending_shared_count ?? 0) > 0}
+                    <span class="inline-flex items-center gap-1 font-medium" style="color: var(--warn)">
+                      <Share2 size={11} strokeWidth={2} aria-hidden="true" />
+                      <span>{t(locale, 'sharePendingBadge')} ({r.pending_shared_count})</span>
+                    </span>
+                  {/if}
                 </div>
               </div>
 

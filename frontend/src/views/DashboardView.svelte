@@ -54,6 +54,7 @@
       heartbeat_clients_enabled: number;
       smtp_enabled: boolean;
       telegram_enabled: boolean;
+      pending_shared_updates?: number;
       smtp_last_health: { ok: boolean; latency_ms: number | null; error_message: string | null; checked_at: number } | null;
     };
     server_time_utc: number;
@@ -259,6 +260,22 @@
         </div>
         <button type="button" class="btn btn-secondary btn-sm w-full sm:w-auto" disabled={busy} onclick={endVacation}>
           {t(locale, 'vacationEndBtn')}
+        </button>
+      </div>
+    {/if}
+
+    {#if (data.summary.pending_shared_updates ?? 0) > 0}
+      <div
+        class="card p-4 flex flex-wrap items-center justify-between gap-3"
+        style="background-color: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 26%, transparent)"
+      >
+        <p class="text-sm font-medium" style="color: var(--warn)">
+          {data.summary.pending_shared_updates === 1
+            ? t(locale, 'sharePendingCountOne')
+            : tf(locale, 'sharePendingCountBanner', { n: data.summary.pending_shared_updates ?? 0 })}
+        </p>
+        <button type="button" class="btn btn-secondary btn-sm" onclick={() => navigate('/recipients')}>
+          {t(locale, 'navRecipients')}
         </button>
       </div>
     {/if}

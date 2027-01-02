@@ -19,7 +19,9 @@
     Mic,
     Pencil,
     Plus,
+    RefreshCw,
     Search,
+    Share2,
     Trash2,
     Upload,
     User,
@@ -29,6 +31,7 @@
   import CopyButton from '../components/CopyButton.svelte';
   import MediaRecorderModal from '../components/MediaRecorderModal.svelte';
   import PasswordInput from '../components/PasswordInput.svelte';
+  import ShareItemModal from '../components/ShareItemModal.svelte';
   import Skeleton from '../components/Skeleton.svelte';
   import ToggleSwitch from '../components/ToggleSwitch.svelte';
   import { apiFetch, formatBytes, uploadFormDataWithProgress } from '../lib/api';
@@ -53,6 +56,17 @@
   } from '../lib/sessionKeys';
   import { combineShares, parseShare, SHAMIR_KEY_CHECK_VALUE, type ShamirThresholdEnvelope } from '../lib/shamir';
   import { getEnvelopeTemplates, type EnvelopeTemplate } from '../lib/templates';
+  import {
+    applyCoRecipientsToPayload,
+    buildCoRecipientNames,
+    classifyRecipientForWrite,
+    findSyncSource,
+    isWriteReady,
+    upsertItemForRecipient,
+    type SharedGroupMeta,
+    type SharedGroupView,
+    type SharingRecipientSummary,
+  } from '../lib/sharing';
 
   let {
     locale,
@@ -70,6 +84,7 @@
     plaintext_size?: number | null;
     include_in_email?: boolean;
     is_client_encrypted: boolean;
+    shared_group?: SharedGroupMeta | null;
   }
 
   interface RecipientDetail {
@@ -90,6 +105,7 @@
 
   let rec = $state<RecipientDetail | null>(null);
   let items = $state<Item[]>([]);
+  let sharedGroups = $state<SharedGroupView[]>([]);
   let itemSearch = $state('');
   let itemTypeFilter = $state('all');
   let error = $state('');
@@ -130,6 +146,7 @@
   let deleteRecDialog: HTMLDialogElement | undefined = $state();
   let templateDialog: HTMLDialogElement | undefined = $state();
   let recorderModal: { open: () => Promise<void> } | undefined = $state();
+  let shareModal: { open: (r: SharingRecipientSummary, item: { id: string; item_type: 'letter' | 'managed_media' | 'external_ref'; title: string; payload?: Record<string, unknown> | string; content_type?: string | null; plaintext_size?: number | null; include_in_email?: boolean; is_client_encrypted?: boolean; shared_group?: SharedGroupMeta | null }) => Promise<void> } | undefined = $state();
 
   let templatesList = $derived(getEnvelopeTemplates(locale));
 
@@ -184,12 +201,16 @@
         headers['X-Part-B'] = pb;
         if (!splitPartB) splitPartB = pb;
       }
-      const res = await apiFetch<{ recipient: RecipientDetail; items: Item[] }>(
-        `/recipients/${recipientId}`,
-        { headers },
-      );
+      const [res, gRes] = await Promise.all([
+        apiFetch<{ recipient: RecipientDetail; items: Item[] }>(
+          `/recipients/${recipientId}`,
+          { headers },
+        ),
+        apiFetch<{ groups: SharedGroupView[] }>('/shared-groups'),
+      ]);
       rec = res.recipient;
       items = res.items;
+      sharedGroups = gRes.groups;
       tier2Unlocked = Boolean(res.recipient.tier2_unlocked);
       if (tier2Unlocked && pb) {
         setSessionPartB(res.recipient.id, pb);
@@ -508,14 +529,82 @@
     };
   }
 
+  let incomingPendingGroups = $derived.by(() => {
+    if (!rec) return [] as SharedGroupView[];
+    return sharedGroups.filter((g) =>
+      g.assignments.some((a) => a.recipient_id === rec?.id && a.pending),
+    );
+  });
+
+  async function syncIncomingGroup(g: SharedGroupView) {
+    if (!rec) return;
+    error = '';
+    busy = true;
+    try {
+      const src = findSyncSource(g, rec.id, { getDek: getSessionDek, getPartB: getSessionPartB });
+      if (src.kind === 'all_write_only') {
+        throw new Error(t(locale, 'shareAllWriteOnlyErr'));
+      }
+      if (src.kind === 'needs_unlock') {
+        throw new Error(t(locale, 'shareNeedSiblingUnlock'));
+      }
+      if (src.kind !== 'ready') {
+        throw new Error(t(locale, 'shareNeedSiblingUnlock'));
+      }
+      if (rec.security_tier === 'silent_link' && src.via === 'server') {
+        await apiFetch(`/shared-groups/${g.id}/assignments/${rec.id}/sync`, {
+          method: 'POST',
+          body: JSON.stringify({ source_recipient_id: src.assignment.recipient_id }),
+        });
+        toast.success(t(locale, 'shareSyncDone'));
+        await load();
+        return;
+      }
+      // Open share modal on the sibling source item so full client-side crypto flow runs cleanly
+      const srcDetail = await apiFetch<{ recipient: SharingRecipientSummary; items: Item[] }>(
+        `/recipients/${src.assignment.recipient_id}`,
+        {
+          headers: getSessionPartB(src.assignment.recipient_id)
+            ? { 'X-Part-B': getSessionPartB(src.assignment.recipient_id)! }
+            : {},
+        },
+      );
+      const srcItem = srcDetail.items.find((x) => x.id === src.assignment.item_id);
+      if (srcItem && shareModal) {
+        await shareModal.open(srcDetail.recipient, {
+          ...srcItem,
+          title: typeof srcItem.title === 'string' ? srcItem.title : '',
+        });
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function saveExternalRef(e: SubmitEvent) {
     e.preventDefault();
     if (!rec) return;
     busy = true;
     error = '';
     try {
+      const existingItem = editingRefId ? items.find((x) => x.id === editingRefId) : null;
+      const existingGroup = existingItem?.shared_group?.id
+        ? sharedGroups.find((g) => g.id === existingItem.shared_group?.id) ?? null
+        : null;
       const itemId = editingRefId ?? crypto.randomUUID();
-      const payloadObj = { url: refUrl, notes: refNotes, secret: refSecret };
+      const basePayload: Record<string, unknown> = { url: refUrl, notes: refNotes, secret: refSecret };
+      const memberList = existingGroup
+        ? existingGroup.assignments.map((a) => ({ id: a.recipient_id, name: a.recipient_name }))
+        : [];
+      const payloadObj = existingGroup
+        ? applyCoRecipientsToPayload(
+            basePayload,
+            existingGroup.show_co_recipients,
+            buildCoRecipientNames(memberList, rec.id),
+          )
+        : basePayload;
       let title: string = refTitle;
       let payload: unknown = payloadObj;
 
@@ -548,6 +637,51 @@
           }),
         });
       }
+
+      if (existingGroup) {
+        const nextRev = existingGroup.current_revision + 1;
+        const upserts: Array<{ recipient_id: string; item_id: string | null; synced_revision: number }> = [
+          { recipient_id: rec.id, item_id: itemId, synced_revision: nextRev },
+        ];
+        const allRes = await apiFetch<{ recipients: SharingRecipientSummary[] }>('/recipients');
+        for (const a of existingGroup.assignments) {
+          if (a.recipient_id === rec.id) continue;
+          const summary = allRes.recipients.find((r) => r.id === a.recipient_id);
+          if (!summary) continue;
+          const wState = classifyRecipientForWrite(summary);
+          if (wState === 'delivered' || wState === 'disabled') continue;
+          if (!isWriteReady(wState)) {
+            upserts.push({ recipient_id: a.recipient_id, item_id: a.item_id, synced_revision: a.synced_revision });
+            continue;
+          }
+          let fullTarget = summary;
+          if (summary.security_tier === 'e2ee_invite_xwing') {
+            const det = await apiFetch<{ recipient: SharingRecipientSummary }>(`/recipients/${summary.id}`);
+            fullTarget = det.recipient;
+          }
+          const siblingPayload = applyCoRecipientsToPayload(
+            basePayload,
+            existingGroup.show_co_recipients,
+            buildCoRecipientNames(memberList, fullTarget.id),
+          );
+          const savedId = await upsertItemForRecipient(
+            fullTarget,
+            'external_ref',
+            refTitle,
+            siblingPayload,
+            {
+              existingItemId: a.item_id,
+              includeInEmail: fullTarget.security_tier === 'silent_link' ? refIncludeEmail : false,
+            },
+          );
+          upserts.push({ recipient_id: a.recipient_id, item_id: savedId, synced_revision: nextRev });
+        }
+        await apiFetch(`/shared-groups/${existingGroup.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ bump_revision: true, upsert_assignments: upserts }),
+        });
+      }
+
       await closeDialog(refDialog);
       editingRefId = null;
       refTitle = '';
@@ -1127,6 +1261,33 @@
       {/if}
     {/if}
 
+    {#if incomingPendingGroups.length > 0}
+      <div
+        class="card p-4 sm:p-5 space-y-2.5"
+        style="background-color: var(--warn-soft); border-color: color-mix(in oklab, var(--warn) 26%, transparent)"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-0.5 min-w-0">
+            <p class="text-sm font-semibold" style="color: var(--warn)">{t(locale, 'shareIncomingPendingTitle')}</p>
+            <p class="text-xs" style="color: var(--ink-muted)">{t(locale, 'shareIncomingPendingDesc')}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            {#each incomingPendingGroups as pg (pg.id)}
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                disabled={busy}
+                onclick={() => void syncIncomingGroup(pg)}
+              >
+                <RefreshCw size={13} strokeWidth={1.9} aria-hidden="true" />
+                <span>{t(locale, 'shareSyncNowBtn')}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+    {/if}
+
     <!-- Add content toolbar -->
     <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5">
       <button type="button" class="btn btn-primary" onclick={openNewLetter}>
@@ -1252,11 +1413,23 @@
                     </td>
                     <td data-label={t(locale, 'colTitle')} class="min-w-[14rem] max-w-[32rem]">
                       <div class="space-y-0.5 min-w-0">
-                        <div class="font-medium text-sm flex items-center gap-1.5 min-w-0">
+                        <div class="font-medium text-sm flex flex-wrap items-center gap-1.5 min-w-0">
                           {#if lockedDisplay}
                             <Lock size={12} strokeWidth={2} class="shrink-0" style="color: var(--ink-muted)" aria-hidden="true" />
                           {/if}
                           <span class="truncate">{displayItemTitle(item)}</span>
+                          {#if item.shared_group && item.shared_group.member_count > 1}
+                            <span
+                              class="inline-flex items-center gap-1 text-[0.7rem] font-medium px-2 py-0.5 rounded-full shrink-0"
+                              style="background-color: {item.shared_group.pending_count > 0 ? 'var(--warn-soft)' : 'var(--accent-soft)'}; color: {item.shared_group.pending_count > 0 ? 'var(--warn)' : 'var(--accent)'}"
+                            >
+                              <Share2 size={10} strokeWidth={2} aria-hidden="true" />
+                              <span>{tf(locale, 'sharedWithBadge', { n: item.shared_group.member_count - 1 })}</span>
+                              {#if item.shared_group.pending_count > 0}
+                                <span>· {t(locale, 'sharePendingBadge')}</span>
+                              {/if}
+                            </span>
+                          {/if}
                         </div>
                         {#if preview && item.item_type !== 'managed_media'}
                           <p class="text-xs truncate" style="color: var(--ink-muted)">{preview}</p>
@@ -1277,6 +1450,20 @@
                     </td>
                     <td data-label={t(locale, 'colActions')} class="whitespace-nowrap">
                       <div class="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-icon"
+                          aria-label={t(locale, 'copyToBtn')}
+                          title={t(locale, 'copyToBtn')}
+                          onclick={() =>
+                            rec &&
+                            void shareModal?.open(rec, {
+                              ...item,
+                              title: displayItemTitle(item),
+                            })}
+                        >
+                          <Share2 size={15} strokeWidth={1.85} aria-hidden="true" />
+                        </button>
                         {#if canEditItem(item)}
                           <button
                             type="button"
@@ -1599,3 +1786,5 @@
     await uploadMediaBlob(blob, fileName, mimeType);
   }}
 />
+
+<ShareItemModal bind:this={shareModal} {locale} onChanged={load} />
